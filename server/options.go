@@ -25,6 +25,7 @@ type config struct {
 	auditLogger     audit.Logger
 	logger          *slog.Logger
 	authFunc        AuthFunc
+	bearerAuth      bool
 	spConfig        *schema.ServiceProviderConfig
 	maxBulkOps      int
 	maxBodySize     int64
@@ -136,7 +137,7 @@ func WithMaxPageSize(n int) Option {
 }
 
 func WithBearerTokenAuth(fn func(token string) (bool, error)) Option {
-	return WithAuthFunc(func(r *http.Request) (bool, error) {
+	authOpt := WithAuthFunc(func(r *http.Request) (bool, error) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
 			return false, nil
@@ -148,6 +149,10 @@ func WithBearerTokenAuth(fn func(token string) (bool, error)) Option {
 		token := strings.TrimPrefix(authHeader, prefix)
 		return fn(token)
 	})
+	return func(c *config) {
+		c.bearerAuth = true
+		authOpt(c)
+	}
 }
 
 // WithPasswordHasher hashes the "password" attribute before it reaches the
