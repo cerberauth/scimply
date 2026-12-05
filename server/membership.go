@@ -15,8 +15,9 @@ const (
 	userResourceType  = "User"
 	groupResourceType = "Group"
 
-	membersAttr = "members"
-	groupsAttr  = "groups"
+	membersAttr     = "members"
+	groupsAttr      = "groups"
+	memberValueAttr = "value"
 
 	// membershipChunk bounds how many ids go into one membership filter, and
 	// membershipPage is the page size used when scanning matching groups.
@@ -33,7 +34,7 @@ func membersEqFilter(ids []string) resource.FilterExpression {
 	var expr resource.FilterExpression
 	for _, id := range ids {
 		eq := &resource.AttrExpression{
-			Path:     resource.AttributePath{AttributeName: membersAttr, SubAttribute: "value"},
+			Path:     resource.AttributePath{AttributeName: membersAttr, SubAttribute: memberValueAttr},
 			Operator: resource.OpEq,
 			Value:    id,
 		}
@@ -113,7 +114,7 @@ func (s *Server) populateGroups(ctx context.Context, r *http.Request, resourceTy
 			}
 			seen := map[string]bool{}
 			for _, m := range memberValues(g) {
-				uid := stringAttr(m, "value")
+				uid := stringAttr(m, memberValueAttr)
 				if uid == "" || seen[uid] {
 					continue
 				}
@@ -177,7 +178,7 @@ func (s *Server) enrichMembers(ctx context.Context, r *http.Request, resourceTyp
 
 	for _, g := range resources {
 		for _, m := range memberValues(g) {
-			id := stringAttr(m, "value")
+			id := stringAttr(m, memberValueAttr)
 			if id == "" {
 				continue
 			}
@@ -227,7 +228,7 @@ func (s *Server) removeFromGroups(ctx context.Context, id string) {
 		Path: &resource.PatchPath{
 			Attribute: resource.AttributePath{AttributeName: membersAttr},
 			ValueFilter: &resource.AttrExpression{
-				Path:     resource.AttributePath{AttributeName: "value"},
+				Path:     resource.AttributePath{AttributeName: memberValueAttr},
 				Operator: resource.OpEq,
 				Value:    id,
 			},
