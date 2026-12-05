@@ -73,13 +73,24 @@ func New(opts ...Option) (*Server, error) {
 }
 
 func defaultServiceProviderConfig(cfg config) *schema.ServiceProviderConfig {
+	authSchemes := []schema.AuthenticationScheme{}
+	if cfg.bearerAuth {
+		authSchemes = append(authSchemes, schema.AuthenticationScheme{
+			Type:        "oauthbearertoken",
+			Name:        "OAuth Bearer Token",
+			Description: "Authentication scheme using the OAuth Bearer Token Standard",
+			SpecURI:     "https://www.rfc-editor.org/info/rfc6750",
+			Primary:     true,
+		})
+	}
 	return &schema.ServiceProviderConfig{
-		Patch:          schema.Supported{Supported: true},
-		Bulk:           schema.BulkConfig{Supported: true, MaxOperations: cfg.maxBulkOps, MaxPayloadSize: int(cfg.maxBulkPayload)},
-		Filter:         schema.FilterConfig{Supported: true, MaxResults: cfg.maxPageSize},
-		ChangePassword: schema.Supported{Supported: false},
-		Sort:           schema.Supported{Supported: true},
-		ETag:           schema.Supported{Supported: true},
+		AuthenticationSchemes: authSchemes,
+		Patch:                 schema.Supported{Supported: true},
+		Bulk:                  schema.BulkConfig{Supported: true, MaxOperations: cfg.maxBulkOps, MaxPayloadSize: int(cfg.maxBulkPayload)},
+		Filter:                schema.FilterConfig{Supported: true, MaxResults: cfg.maxPageSize},
+		ChangePassword:        schema.Supported{Supported: false},
+		Sort:                  schema.Supported{Supported: true},
+		ETag:                  schema.Supported{Supported: true},
 	}
 }
 
@@ -137,6 +148,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleSchemas(w, r)
+
+	case "me":
+		// RFC 7644 §3.11: /Me is optional; respond 501 when unsupported.
+		protocol.NewSCIMError(http.StatusNotImplemented, "", "/Me endpoint is not supported").Write(w)
 
 	case "bulk":
 		if r.Method != http.MethodPost {

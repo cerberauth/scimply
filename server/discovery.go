@@ -15,7 +15,24 @@ const (
 	schemaSchema                = "urn:ietf:params:scim:schemas:core:2.0:Schema"
 )
 
+// rejectDiscoveryFilter responds 403 when a filter is sent to a discovery
+// endpoint (RFC 7644 §4) and reports whether it did so.
+func rejectDiscoveryFilter(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Query().Get("filter") == "" {
+		return false
+	}
+	protocol.NewSCIMError(http.StatusForbidden, "", "filtering is not supported on discovery endpoints").Write(w)
+	return true
+}
+
+func discoveryMeta(resourceType, location string) map[string]interface{} {
+	return map[string]interface{}{"resourceType": resourceType, "location": location}
+}
+
 func (s *Server) handleServiceProviderConfig(w http.ResponseWriter, r *http.Request) {
+	if rejectDiscoveryFilter(w, r) {
+		return
+	}
 	spc := s.cfg.spConfig
 
 	raw, err := json.Marshal(spc)
@@ -29,11 +46,19 @@ func (s *Server) handleServiceProviderConfig(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	m["schemas"] = []string{schemaServiceProviderConfig}
+	if m["authenticationSchemes"] == nil {
+		m["authenticationSchemes"] = []interface{}{}
+	}
+	location := s.baseURL(r) + "/ServiceProviderConfig"
+	m["meta"] = discoveryMeta("ServiceProviderConfig", location)
 
-	protocol.WriteResource(w, r, m, "", "")
+	protocol.WriteResource(w, r, m, location, "")
 }
 
 func (s *Server) handleResourceTypes(w http.ResponseWriter, r *http.Request) {
+	if rejectDiscoveryFilter(w, r) {
+		return
+	}
 
 	path := r.URL.Path
 	prefix := s.cfg.basePath + "/ResourceTypes"
@@ -47,7 +72,7 @@ func (s *Server) handleResourceTypes(w http.ResponseWriter, r *http.Request) {
 			protocol.NewSCIMError(http.StatusNotFound, "", "resource type not found: "+suffix).Write(w)
 			return
 		}
-		m := resourceTypeToMap(rt)
+		m := s.resourceTypeToMap(r, rt)
 		location := s.baseURL(r) + "/ResourceTypes/" + rt.Name
 		protocol.WriteResource(w, r, m, location, "")
 		return
@@ -56,13 +81,16 @@ func (s *Server) handleResourceTypes(w http.ResponseWriter, r *http.Request) {
 	rts := s.cfg.registry.ResourceTypes()
 	resources := make([]interface{}, 0, len(rts))
 	for _, rt := range rts {
-		resources = append(resources, resourceTypeToMap(rt))
+		resources = append(resources, s.resourceTypeToMap(r, rt))
 	}
 	listResp := protocol.NewListResponse(len(rts), 1, len(rts), resources)
 	protocol.WriteJSON(w, http.StatusOK, listResp)
 }
 
 func (s *Server) handleSchemas(w http.ResponseWriter, r *http.Request) {
+	if rejectDiscoveryFilter(w, r) {
+		return
+	}
 
 	path := r.URL.Path
 	prefix := s.cfg.basePath + "/Schemas"
@@ -76,21 +104,21 @@ func (s *Server) handleSchemas(w http.ResponseWriter, r *http.Request) {
 			protocol.NewSCIMError(http.StatusNotFound, "", "schema not found: "+suffix).Write(w)
 			return
 		}
-		m := schemaToMap(sch)
-		protocol.WriteResource(w, r, m, "", "")
+		m := s.schemaToMap(r, sch)
+		protocol.WriteResource(w, r, m, s.baseURL(r)+"/Schemas/"+sch.ID, "")
 		return
 	}
 
 	schemas := s.cfg.registry.Schemas()
 	resources := make([]interface{}, 0, len(schemas))
 	for _, sch := range schemas {
-		resources = append(resources, schemaToMap(sch))
+		resources = append(resources, s.schemaToMap(r, sch))
 	}
 	listResp := protocol.NewListResponse(len(schemas), 1, len(schemas), resources)
 	protocol.WriteJSON(w, http.StatusOK, listResp)
 }
 
-func resourceTypeToMap(rt *schema.ResourceType) map[string]interface{} {
+func (s *Server) resourceTypeToMap(r *http.Request, rt *schema.ResourceType) map[string]interface{} {
 	type schemaExtJSON struct {
 		Schema   string `json:"schema"`
 		Required bool   `json:"required"`
@@ -122,16 +150,18 @@ func resourceTypeToMap(rt *schema.ResourceType) map[string]interface{} {
 		m = make(map[string]interface{})
 	}
 	m["schemas"] = []string{schemaResourceType}
+	m["meta"] = discoveryMeta("ResourceType", s.baseURL(r)+"/ResourceTypes/"+rt.Name)
 	return m
 }
 
-func schemaToMap(sch *schema.Schema) map[string]interface{} {
+func (s *Server) schemaToMap(r *http.Request, sch *schema.Schema) map[string]interface{} {
 	m := map[string]interface{}{
 		"schemas":     []string{schemaSchema},
 		"id":          sch.ID,
 		"name":        sch.Name,
 		"description": sch.Description,
 		"attributes":  attributesToSlice(sch.Attributes),
+		"meta":        discoveryMeta("Schema", s.baseURL(r)+"/Schemas/"+sch.ID),
 	}
 	return m
 }
