@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -85,42 +85,22 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 	)
 	params := protocol.ParseListParams(r)
 
-	if r.Method == http.MethodPost && r.Body != nil {
-		var body map[string]interface{}
-		scimErr := decodeBody(w, r, s.cfg.maxBodySize, &body)
-		if scimErr != nil && httpStatus(scimErr) == http.StatusRequestEntityTooLarge {
-			s.logAudit(r, audit.OperationList, resourceType, "", http.StatusRequestEntityTooLarge)
+	if r.Method == http.MethodPost {
+		var sr protocol.SearchRequest
+		empty, scimErr := decodeBodyOptional(w, r, s.cfg.maxBodySize, &sr)
+		if scimErr == nil && !empty {
+			scimErr = sr.Validate()
+		}
+		if scimErr != nil {
+			s.logAudit(r, audit.OperationList, resourceType, "", httpStatus(scimErr))
 			scimErr.Write(w)
 			return
 		}
-		if scimErr == nil {
-			bodyVals := bodyToURLValues(body)
-			bodyParams := protocol.ParseListParamsFromValues(bodyVals)
-
-			if bodyParams.Filter != "" {
-				params.Filter = bodyParams.Filter
-			}
-			if bodyParams.SortBy != "" {
-				params.SortBy = bodyParams.SortBy
-			}
-			if bodyParams.SortOrder != "" {
-				params.SortOrder = bodyParams.SortOrder
-			}
-			if bodyParams.StartIndex > 1 {
-				params.StartIndex = bodyParams.StartIndex
-			}
-			if bodyParams.Count > 0 {
-				params.Count = bodyParams.Count
-			}
-		}
+		sr.Apply(&params)
 	}
 
-	if params.Count <= 0 {
-		// RFC 7644 §3.4.2.4: count=0 means "return no resource results, only totalResults".
-		// Only apply the default page size when count was not explicitly provided as 0.
-		if r.URL.Query().Get("count") != "0" {
-			params.Count = s.cfg.defaultPageSize
-		}
+	if !params.CountSet {
+		params.Count = s.cfg.defaultPageSize
 	}
 	if s.cfg.maxPageSize > 0 && params.Count > s.cfg.maxPageSize {
 		params.Count = s.cfg.maxPageSize
@@ -295,32 +275,32 @@ func httpStatus(e *protocol.SCIMError) int {
 	return code
 }
 
-func bodyToURLValues(body map[string]interface{}) url.Values {
-	vals := make(url.Values)
-	for k, v := range body {
-		switch sv := v.(type) {
-		case string:
-			vals.Set(k, sv)
-		case float64:
-			vals.Set(k, fmt.Sprintf("%g", sv))
-		}
-	}
-	return vals
-}
-
 // decodeBody decodes a JSON request body, rejecting bodies larger than limit
 // with 413 Payload Too Large (RFC 7644 §3.7.4).
 func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, dest interface{}) *protocol.SCIMError {
+	empty, scimErr := decodeBodyOptional(w, r, limit, dest)
+	if empty {
+		return protocol.NewSCIMError(http.StatusBadRequest, protocol.ErrTypeInvalidSyntax, "invalid JSON body: "+io.EOF.Error())
+	}
+	return scimErr
+}
+
+// decodeBodyOptional is like decodeBody but reports an empty body (no JSON at
+// all) separately instead of failing, for endpoints where the body is optional.
+func decodeBodyOptional(w http.ResponseWriter, r *http.Request, limit int64, dest interface{}) (empty bool, scimErr *protocol.SCIMError) {
 	if limit > 0 {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	if err := json.NewDecoder(r.Body).Decode(dest); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			return protocol.NewSCIMError(http.StatusRequestEntityTooLarge, "",
+			return false, protocol.NewSCIMError(http.StatusRequestEntityTooLarge, "",
 				fmt.Sprintf("request body exceeds maximum size of %d bytes", maxErr.Limit))
 		}
-		return protocol.NewSCIMError(http.StatusBadRequest, protocol.ErrTypeInvalidSyntax, "invalid JSON body: "+err.Error())
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		return false, protocol.NewSCIMError(http.StatusBadRequest, protocol.ErrTypeInvalidSyntax, "invalid JSON body: "+err.Error())
 	}
-	return nil
+	return false, nil
 }
