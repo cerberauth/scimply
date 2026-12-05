@@ -88,15 +88,8 @@ func (s *MemoryStore) Create(ctx context.Context, resourceType string, res *reso
 
 	m := s.typeMap(resourceType)
 
-	if strings.EqualFold(resourceType, "User") {
-		newUserName := getUserName(clone)
-		if newUserName != "" {
-			for _, existing := range m {
-				if strings.EqualFold(getUserName(existing), newUserName) {
-					return nil, fmt.Errorf("%w: userName %q already exists", ErrConflict, newUserName)
-				}
-			}
-		}
+	if err := checkUserNameUnique(resourceType, m, clone, ""); err != nil {
+		return nil, err
 	}
 
 	m[id] = clone
@@ -229,6 +222,10 @@ func (s *MemoryStore) Replace(ctx context.Context, resourceType string, id strin
 		return nil, fmt.Errorf("%w: %s/%s", ErrNotFound, resourceType, id)
 	}
 
+	if err := checkUserNameUnique(resourceType, m, res, id); err != nil {
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	clone := res.Clone()
 	clone.ID = id
@@ -287,6 +284,10 @@ func (s *MemoryStore) Patch(ctx context.Context, resourceType string, id string,
 		return nil, fmt.Errorf("%w: %v", ErrBadPatch, err)
 	}
 
+	if err := checkUserNameUnique(resourceType, m, patched, id); err != nil {
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	patched.Meta.LastModified = now
 	patched.Meta.ResourceType = resourceType
@@ -330,6 +331,25 @@ func (s *MemoryStore) Delete(ctx context.Context, resourceType string, id string
 		h(ctx, resourceType, id)
 	}
 
+	return nil
+}
+
+// checkUserNameUnique returns ErrConflict when another User (not excludeID)
+// already has the same userName, compared case-insensitively
+// (RFC 7643 §4.1.1, RFC 7644 §3.12).
+func checkUserNameUnique(resourceType string, m map[string]*resource.Resource, res *resource.Resource, excludeID string) error {
+	if !strings.EqualFold(resourceType, "User") {
+		return nil
+	}
+	userName := getUserName(res)
+	if userName == "" {
+		return nil
+	}
+	for id, existing := range m {
+		if id != excludeID && strings.EqualFold(getUserName(existing), userName) {
+			return fmt.Errorf("%w: userName %q already exists", ErrConflict, userName)
+		}
+	}
 	return nil
 }
 

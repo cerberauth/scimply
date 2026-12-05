@@ -392,3 +392,38 @@ func TestMemoryStore_PreCreateHook_Abort(t *testing.T) {
 		t.Errorf("hook abort: got %v, want ErrInternal", err)
 	}
 }
+
+func TestMemoryStore_Replace_DuplicateUserName(t *testing.T) {
+	s := NewMemoryStore()
+	ctx := context.Background()
+
+	_, _ = s.Create(ctx, "User", newUser("alice"))
+	bob, _ := s.Create(ctx, "User", newUser("bob"))
+
+	if _, err := s.Replace(ctx, "User", bob.ID, newUser("ALICE")); !errors.Is(err, ErrConflict) {
+		t.Errorf("Replace to existing userName: got %v, want ErrConflict", err)
+	}
+	if _, err := s.Replace(ctx, "User", bob.ID, newUser("bob")); err != nil {
+		t.Errorf("Replace keeping own userName: unexpected error %v", err)
+	}
+}
+
+func TestMemoryStore_Patch_DuplicateUserName(t *testing.T) {
+	s := NewMemoryStore()
+	ctx := context.Background()
+
+	_, _ = s.Create(ctx, "User", newUser("alice"))
+	bob, _ := s.Create(ctx, "User", newUser("bob"))
+
+	ops := []resource.PatchOp{{
+		Op:    resource.PatchOpReplace,
+		Value: map[string]interface{}{"userName": "alice"},
+	}}
+	if _, err := s.Patch(ctx, "User", bob.ID, ops); !errors.Is(err, ErrConflict) {
+		t.Errorf("Patch to existing userName: got %v, want ErrConflict", err)
+	}
+	got, _ := s.Get(ctx, "User", bob.ID)
+	if got.Attributes["userName"] != "bob" {
+		t.Errorf("stored userName changed to %v after rejected patch", got.Attributes["userName"])
+	}
+}
