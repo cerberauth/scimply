@@ -51,7 +51,8 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 
 	etag := etagFromVersion(created.Meta.Version)
 	s.logAudit(r, audit.OperationCreate, resourceType, created.ID, http.StatusCreated)
-	protocol.WriteCreated(w, r, s.resourceToMap(resourceType, created), location, etag)
+	attrs, excluded := queryProjection(r)
+	protocol.WriteCreated(w, r, s.projectResource(resourceType, created, attrs, excluded), location, etag)
 }
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, resourceType, id string) {
@@ -75,7 +76,8 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, resourceType,
 
 	etag := etagFromVersion(res.Meta.Version)
 	s.logAudit(r, audit.OperationRead, resourceType, id, http.StatusOK)
-	protocol.WriteResource(w, r, s.resourceToMap(resourceType, res), location, etag)
+	attrs, excluded := queryProjection(r)
+	protocol.WriteResource(w, r, s.projectResource(resourceType, res, attrs, excluded), location, etag)
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType string) {
@@ -162,7 +164,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 		if location != "" {
 			res.Meta.Location = location
 		}
-		resources = append(resources, s.resourceToMap(resourceType, res))
+		resources = append(resources, s.projectResource(resourceType, res, params.Attributes, params.ExcludedAttributes))
 	}
 
 	listResp := protocol.NewListResponse(result.TotalResults, result.StartIndex, result.ItemsPerPage, resources)
@@ -204,7 +206,8 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 
 	etag := etagFromVersion(replaced.Meta.Version)
 	s.logAudit(r, audit.OperationReplace, resourceType, id, http.StatusOK)
-	protocol.WriteResource(w, r, s.resourceToMap(resourceType, replaced), location, etag)
+	attrs, excluded := queryProjection(r)
+	protocol.WriteResource(w, r, s.projectResource(resourceType, replaced, attrs, excluded), location, etag)
 }
 
 func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceType, id string) {
@@ -248,7 +251,8 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 
 	etag := etagFromVersion(patched.Meta.Version)
 	s.logAudit(r, audit.OperationPatch, resourceType, id, http.StatusOK)
-	protocol.WriteResource(w, r, s.resourceToMap(resourceType, patched), location, etag)
+	attrs, excluded := queryProjection(r)
+	protocol.WriteResource(w, r, s.projectResource(resourceType, patched, attrs, excluded), location, etag)
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, resourceType, id string) {
