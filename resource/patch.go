@@ -170,7 +170,8 @@ func applyOp(r *Resource, op PatchOp) error {
 //     array, the new value(s) are appended; otherwise the value is set directly.
 //   - Path with value filter (e.g. emails[type eq "work"]): each matching array
 //     element is updated in-place. If a sub-attribute is given, only that field
-//     inside the matching element is updated.
+//     inside the matching element is updated. If nothing matches and the filter
+//     is a conjunction of eq comparisons, a new element is created from them.
 //   - Path with sub-attribute only (e.g. name.givenName): the sub-attribute is
 //     set on every element of the array, or on the single complex object, or a
 //     new object is created if the attribute did not exist.
@@ -210,12 +211,14 @@ func applyAdd(r *Resource, op PatchOp) error {
 	if pp.ValueFilter != nil {
 		// Apply the value to all array elements that match the filter.
 		arr, err := getMultiValued(r, pp.Attribute)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrNoTarget) {
 			return err
 		}
+		matched := false
 		for i, elem := range arr {
 			if m, ok := elem.(map[string]interface{}); ok {
 				if evalExpr(pp.ValueFilter, m) {
+					matched = true
 					if pp.SubAttribute != "" {
 						setAttr(m, pp.SubAttribute, op.Value)
 						arr[i] = m
@@ -231,6 +234,25 @@ func applyAdd(r *Resource, op PatchOp) error {
 					}
 				}
 			}
+		}
+		if !matched {
+			// Entra ID compatibility (RFC 7644 §3.5.2.1 is ambiguous, see
+			// erratum 8097): an add whose filter matches nothing creates a new
+			// element seeded from the filter's equality comparisons.
+			elem, ok := elementFromFilter(pp.ValueFilter)
+			if !ok {
+				return ErrNoTarget
+			}
+			if pp.SubAttribute != "" {
+				setAttr(elem, pp.SubAttribute, op.Value)
+			} else if vm, ok := op.Value.(map[string]interface{}); ok {
+				for k, v := range vm {
+					setAttr(elem, k, v)
+				}
+			} else {
+				return ErrNoTarget
+			}
+			arr = append(arr, elem)
 		}
 		Set(r, pp.Attribute, arr)
 		return nil
@@ -259,6 +281,31 @@ func applyAdd(r *Resource, op PatchOp) error {
 		Set(r, pp.Attribute, newMap)
 	}
 	return nil
+}
+
+// elementFromFilter builds a multi-valued element from a filter made only of
+// "attr eq value" comparisons joined by "and". It returns false for any other
+// filter shape, since no element can be inferred from it.
+func elementFromFilter(expr FilterExpression) (map[string]interface{}, bool) {
+	elem := map[string]interface{}{}
+	var walk func(FilterExpression) bool
+	walk = func(e FilterExpression) bool {
+		switch v := e.(type) {
+		case *AttrExpression:
+			if v.Operator != OpEq || v.Path.Schema != "" || v.Path.SubAttribute != "" {
+				return false
+			}
+			setAttr(elem, v.Path.AttributeName, v.Value)
+			return true
+		case *LogicalExpression:
+			return v.Op == LogicalAnd && walk(v.Left) && walk(v.Right)
+		}
+		return false
+	}
+	if !walk(expr) {
+		return nil, false
+	}
+	return elem, true
 }
 
 // applyRemove implements the SCIM "remove" PATCH operation. Three cases:
