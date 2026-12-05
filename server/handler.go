@@ -33,6 +33,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 	res := resource.FromMap(body)
 	res.Meta.Version, res.Meta.Location = "", ""
 	stripReadOnlyGroups(resourceType, res.Attributes)
+	if rt, ok := s.cfg.registry.ResourceTypeByName(resourceType); ok {
+		if scimErr := s.prepareInput(rt, res); scimErr != nil {
+			s.logAudit(r, audit.OperationCreate, resourceType, "", httpStatus(scimErr))
+			scimErr.Write(w)
+			return
+		}
+	}
 	if err := s.hashPasswordAttr(r.Context(), res.Attributes); err != nil {
 		s.logAudit(r, audit.OperationCreate, resourceType, "", http.StatusInternalServerError)
 		protocol.NewSCIMError(http.StatusInternalServerError, "", "failed to process password").Write(w)
@@ -211,6 +218,20 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 		scimErr.Write(w)
 		return
 	}
+	if rt, ok := s.cfg.registry.ResourceTypeByName(resourceType); ok {
+		existing, err := s.cfg.store.Get(r.Context(), resourceType, id)
+		if err != nil {
+			scimErr := protocol.ErrorFromStoreError(err)
+			s.logAudit(r, audit.OperationReplace, resourceType, id, httpStatus(scimErr))
+			scimErr.Write(w)
+			return
+		}
+		if scimErr := s.prepareReplace(rt, existing, res); scimErr != nil {
+			s.logAudit(r, audit.OperationReplace, resourceType, id, httpStatus(scimErr))
+			scimErr.Write(w)
+			return
+		}
+	}
 	if err := s.hashPasswordAttr(r.Context(), res.Attributes); err != nil {
 		s.logAudit(r, audit.OperationReplace, resourceType, id, http.StatusInternalServerError)
 		protocol.NewSCIMError(http.StatusInternalServerError, "", "failed to process password").Write(w)
@@ -274,6 +295,23 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
 		scimErr.Write(w)
 		return
+	}
+
+	if rt, ok := s.cfg.registry.ResourceTypeByName(resourceType); ok {
+		scimErr := s.checkPatchOps(rt, patchReq.Operations)
+		if scimErr == nil {
+			existing, err := s.cfg.store.Get(r.Context(), resourceType, id)
+			if err != nil {
+				scimErr = protocol.ErrorFromStoreError(err)
+			} else {
+				scimErr = s.validatePatchResult(rt, existing, patchReq.Operations)
+			}
+		}
+		if scimErr != nil {
+			s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
+			scimErr.Write(w)
+			return
+		}
 	}
 
 	if err := s.hashPasswordPatchOps(r.Context(), patchReq.Operations); err != nil {
