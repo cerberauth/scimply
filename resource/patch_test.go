@@ -322,3 +322,55 @@ func TestParsePatchRequest_MissingOperations(t *testing.T) {
 		t.Error("expected error for missing Operations")
 	}
 }
+
+func TestApplyPatch_Add_FilteredPathNoMatch_CreatesElement(t *testing.T) {
+	r := baseUser()
+	ops := []PatchOp{makeOp(PatchOpAdd, `emails[type eq "other"].value`, "o@x.io")}
+	result, err := ApplyPatch(r, ops)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	emails, _ := toSlice(result.Attributes["emails"])
+	if len(emails) != 3 {
+		t.Fatalf("expected 3 emails, got %d", len(emails))
+	}
+	created := emails[2].(map[string]interface{})
+	if created["type"] != "other" || created["value"] != "o@x.io" {
+		t.Errorf("created element = %v", created)
+	}
+}
+
+func TestApplyPatch_Add_FilteredPathNoMatch_AttributeAbsent(t *testing.T) {
+	r := baseUser()
+	delete(r.Attributes, "emails")
+	ops := []PatchOp{makeOp(PatchOpAdd, `emails[type eq "work"].value`, "w@x.io")}
+	result, err := ApplyPatch(r, ops)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	emails, _ := toSlice(result.Attributes["emails"])
+	if len(emails) != 1 {
+		t.Fatalf("expected 1 email, got %d", len(emails))
+	}
+}
+
+func TestApplyPatch_Add_FilteredPathMatch_DoesNotCreate(t *testing.T) {
+	r := baseUser()
+	ops := []PatchOp{makeOp(PatchOpAdd, `emails[type eq "work"].value`, "new@x.io")}
+	result, err := ApplyPatch(r, ops)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	emails, _ := toSlice(result.Attributes["emails"])
+	if len(emails) != 2 {
+		t.Errorf("expected 2 emails, got %d", len(emails))
+	}
+}
+
+func TestApplyPatch_Add_FilteredPathNoMatch_NonEqFilter(t *testing.T) {
+	r := baseUser()
+	ops := []PatchOp{makeOp(PatchOpAdd, `emails[type co "zzz"].value`, "x@x.io")}
+	if _, err := ApplyPatch(r, ops); !errors.Is(err, ErrNoTarget) {
+		t.Errorf("expected ErrNoTarget, got %v", err)
+	}
+}
