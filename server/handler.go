@@ -30,6 +30,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 	}
 
 	res := resource.FromMap(body)
+	res.Meta.Version, res.Meta.Location = "", ""
 	if err := s.hashPasswordAttr(r.Context(), res.Attributes); err != nil {
 		s.logAudit(r, audit.OperationCreate, resourceType, "", http.StatusInternalServerError)
 		protocol.NewSCIMError(http.StatusInternalServerError, "", "failed to process password").Write(w)
@@ -44,6 +45,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 		return
 	}
 
+	stampVersion(created)
 	location := s.resourceLocation(r, resourceType, created.ID)
 	if location != "" {
 		created.Meta.Location = location
@@ -68,12 +70,20 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, resourceType,
 		return
 	}
 
+	stampVersion(res)
 	location := s.resourceLocation(r, resourceType, res.ID)
 	if location != "" {
 		res.Meta.Location = location
 	}
 
 	etag := etagFromVersion(res.Meta.Version)
+	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, res.Meta.Version) {
+		// RFC 7644 §3.14: unchanged resource -> 304 Not Modified.
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		s.logAudit(r, audit.OperationRead, resourceType, id, http.StatusNotModified)
+		return
+	}
 	s.logAudit(r, audit.OperationRead, resourceType, id, http.StatusOK)
 	protocol.WriteResource(w, r, s.resourceToMap(resourceType, res), location, etag)
 }
@@ -156,6 +166,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 		return
 	}
 
+	stampVersion(result.Resources...)
 	resources := make([]interface{}, 0, len(result.Resources))
 	for _, res := range result.Resources {
 		location := s.resourceLocation(r, resourceType, res.ID)
@@ -176,6 +187,7 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 		attribute.String("scim.operation", "replace"),
 		attribute.String("scim.resource_id", id),
 	)
+	defer s.locks.lock(resourceType, id)()
 	var body map[string]interface{}
 	if scimErr := decodeBody(w, r, s.cfg.maxBodySize, &body); scimErr != nil {
 		scimErr.Write(w)
@@ -183,6 +195,12 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 	}
 
 	res := resource.FromMap(body)
+	res.Meta.Version, res.Meta.Location = "", ""
+	if scimErr := s.checkIfMatch(r, resourceType, id); scimErr != nil {
+		s.logAudit(r, audit.OperationReplace, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
 	if err := s.hashPasswordAttr(r.Context(), res.Attributes); err != nil {
 		s.logAudit(r, audit.OperationReplace, resourceType, id, http.StatusInternalServerError)
 		protocol.NewSCIMError(http.StatusInternalServerError, "", "failed to process password").Write(w)
@@ -197,6 +215,7 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 		return
 	}
 
+	stampVersion(replaced)
 	location := s.resourceLocation(r, resourceType, replaced.ID)
 	if location != "" {
 		replaced.Meta.Location = location
@@ -213,6 +232,7 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 		attribute.String("scim.operation", "patch"),
 		attribute.String("scim.resource_id", id),
 	)
+	defer s.locks.lock(resourceType, id)()
 	var body map[string]interface{}
 	if scimErr := decodeBody(w, r, s.cfg.maxBodySize, &body); scimErr != nil {
 		scimErr.Write(w)
@@ -222,6 +242,12 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 	patchReq, err := resource.ParsePatchRequest(body)
 	if err != nil {
 		scimErr := protocol.ErrorFromStoreError(err)
+		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
+
+	if scimErr := s.checkIfMatch(r, resourceType, id); scimErr != nil {
 		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
 		scimErr.Write(w)
 		return
@@ -241,6 +267,7 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 		return
 	}
 
+	stampVersion(patched)
 	location := s.resourceLocation(r, resourceType, patched.ID)
 	if location != "" {
 		patched.Meta.Location = location
@@ -257,6 +284,12 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, resourceTy
 		attribute.String("scim.operation", "delete"),
 		attribute.String("scim.resource_id", id),
 	)
+	defer s.locks.lock(resourceType, id)()
+	if scimErr := s.checkIfMatch(r, resourceType, id); scimErr != nil {
+		s.logAudit(r, audit.OperationDelete, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
 	err := s.cfg.store.Delete(r.Context(), resourceType, id)
 	if err != nil {
 		scimErr := protocol.ErrorFromStoreError(err)
