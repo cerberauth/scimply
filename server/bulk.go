@@ -53,26 +53,7 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ops := make([]bulkResponseOperation, 0, len(bulkReq.Operations))
-	errorCount := 0
-
-	for _, op := range bulkReq.Operations {
-		result := s.executeBulkOp(r, op)
-		ops = append(ops, result)
-
-		// Parse the string status code back to an integer to check for errors.
-		statusCode := 0
-		_, _ = fmt.Sscanf(result.Status, "%d", &statusCode)
-		if statusCode >= 300 {
-			errorCount++
-		}
-
-		// FailOnErrors is the RFC 7644 §3.7 threshold: stop processing once
-		// this many operations have failed.
-		if bulkReq.FailOnErrors > 0 && errorCount >= bulkReq.FailOnErrors {
-			break
-		}
-	}
+	ops := s.executeBulkOps(r, bulkReq)
 
 	resp := &bulkResponse{
 		Schemas:    []string{bulkResponseSchema},
@@ -80,6 +61,241 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+// bulkIDPrefix introduces a reference to the resource created by the POST
+// operation with the given bulkId (RFC 7644 §3.7.2).
+const bulkIDPrefix = "bulkId:"
+
+// executeBulkOps runs the operations of a bulk request and returns their
+// results in request order. Operations are executed in dependency order so a
+// bulkId reference can point at an operation that appears later in the request;
+// references are replaced by the id of the created resource in both data and
+// path. Operations whose references cannot be resolved fail individually.
+func (s *Server) executeBulkOps(r *http.Request, req *resource.BulkRequest) []bulkResponseOperation {
+	n := len(req.Operations)
+
+	defined := make(map[string]int) // bulkId -> index of the POST that creates it
+	for i, op := range req.Operations {
+		if op.BulkID != "" && op.Method == resource.BulkMethodPost {
+			if _, dup := defined[op.BulkID]; !dup {
+				defined[op.BulkID] = i
+			}
+		}
+	}
+
+	refs := make([][]string, n)
+	for i, op := range req.Operations {
+		refs[i] = bulkReferences(op)
+	}
+
+	results := make([]*bulkResponseOperation, n)
+	resolved := make(map[string]string) // bulkId -> created resource id
+	failed := make(map[string]bool)     // bulkIds whose POST failed
+	done := make([]bool, n)
+	executed := 0
+	errorCount := 0
+
+	ready := func(i int) bool {
+		for _, ref := range refs[i] {
+			if j, ok := defined[ref]; ok && j != i && !done[j] {
+				return false
+			}
+		}
+		return true
+	}
+
+	stop := false
+	for executed < n && !stop {
+		next := -1
+		for i := 0; i < n; i++ {
+			if !done[i] && ready(i) {
+				next = i
+				break
+			}
+		}
+		if next == -1 {
+			break // only circular references remain
+		}
+		done[next] = true
+		executed++
+
+		op := req.Operations[next]
+		var result bulkResponseOperation
+		if errRes := s.resolveBulkReferences(&op, refs[next], defined, resolved, failed); errRes != nil {
+			result = *errRes
+			result.Method = string(op.Method)
+			result.BulkID = op.BulkID
+		} else {
+			result = s.executeBulkOp(r, op)
+		}
+		results[next] = &result
+
+		statusCode := 0
+		_, _ = fmt.Sscanf(result.Status, "%d", &statusCode)
+		if statusCode >= 300 {
+			errorCount++
+			if op.BulkID != "" && op.Method == resource.BulkMethodPost {
+				failed[op.BulkID] = true
+			}
+		} else if op.BulkID != "" && op.Method == resource.BulkMethodPost {
+			if id := createdResourceID(result); id != "" {
+				resolved[op.BulkID] = id
+			}
+		}
+
+		// FailOnErrors is the RFC 7644 §3.7 threshold: stop processing once
+		// this many operations have failed.
+		if req.FailOnErrors > 0 && errorCount >= req.FailOnErrors {
+			stop = true
+		}
+	}
+
+	if !stop {
+		// Operations left over depend on each other in a cycle.
+		for i := 0; i < n; i++ {
+			if !done[i] {
+				op := req.Operations[i]
+				results[i] = &bulkResponseOperation{
+					Method: string(op.Method),
+					BulkID: op.BulkID,
+					Status: "409",
+					Response: errorMap(http.StatusConflict, protocol.ErrTypeInvalidValue,
+						"circular bulkId reference cannot be resolved"),
+				}
+			}
+		}
+	}
+
+	ops := make([]bulkResponseOperation, 0, n)
+	for _, res := range results {
+		if res != nil {
+			ops = append(ops, *res)
+		}
+	}
+	return ops
+}
+
+// resolveBulkReferences substitutes bulkId references in op's path and data. It
+// returns an error result when a reference is unknown or points at an
+// operation that failed.
+func (s *Server) resolveBulkReferences(op *resource.BulkOperation, refs []string, defined map[string]int, resolved map[string]string, failed map[string]bool) *bulkResponseOperation {
+	if len(refs) == 0 {
+		return nil
+	}
+	for _, ref := range refs {
+		if _, ok := defined[ref]; !ok {
+			return &bulkResponseOperation{
+				Status:   "400",
+				Response: errorMap(http.StatusBadRequest, protocol.ErrTypeInvalidValue, "unknown bulkId reference: "+ref),
+			}
+		}
+		if _, ok := resolved[ref]; !ok {
+			detail := "bulkId reference could not be resolved: " + ref
+			if failed[ref] {
+				detail = "referenced bulkId operation failed: " + ref
+			}
+			return &bulkResponseOperation{
+				Status:   "409",
+				Response: errorMap(http.StatusConflict, protocol.ErrTypeInvalidValue, detail),
+			}
+		}
+	}
+	op.Path = substituteBulkID(op.Path, resolved)
+	op.Data = substituteBulkIDs(op.Data, resolved)
+	return nil
+}
+
+// bulkReferences returns the bulkIds referenced by an operation's path and data.
+func bulkReferences(op resource.BulkOperation) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(str string) {
+		if id, ok := bulkRefID(str); ok && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	add(op.Path)
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch val := v.(type) {
+		case string:
+			add(val)
+		case map[string]interface{}:
+			for _, item := range val {
+				walk(item)
+			}
+		case []interface{}:
+			for _, item := range val {
+				walk(item)
+			}
+		}
+	}
+	walk(op.Data)
+	return out
+}
+
+// bulkRefID extracts the bulkId from a string that is a reference: either
+// "bulkId:xyz", or a path or URL whose last segment is "bulkId:xyz" (for
+// example a "$ref" of "/Users/bulkId:xyz"). Other strings are left alone.
+func bulkRefID(str string) (string, bool) {
+	if strings.HasPrefix(str, bulkIDPrefix) {
+		return strings.TrimPrefix(str, bulkIDPrefix), len(str) > len(bulkIDPrefix)
+	}
+	if !strings.HasPrefix(str, "/") && !strings.HasPrefix(str, "http://") && !strings.HasPrefix(str, "https://") {
+		return "", false
+	}
+	last := str[strings.LastIndex(str, "/")+1:]
+	if strings.HasPrefix(last, bulkIDPrefix) && len(last) > len(bulkIDPrefix) {
+		return last[len(bulkIDPrefix):], true
+	}
+	return "", false
+}
+
+func substituteBulkID(str string, resolved map[string]string) string {
+	id, ok := bulkRefID(str)
+	if !ok {
+		return str
+	}
+	if real, ok := resolved[id]; ok {
+		return str[:len(str)-len(bulkIDPrefix)-len(id)] + real
+	}
+	return str
+}
+
+func substituteBulkIDs(v interface{}, resolved map[string]string) interface{} {
+	switch val := v.(type) {
+	case string:
+		return substituteBulkID(val, resolved)
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(val))
+		for k, item := range val {
+			out[k] = substituteBulkIDs(item, resolved)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(val))
+		for i, item := range val {
+			out[i] = substituteBulkIDs(item, resolved)
+		}
+		return out
+	}
+	return v
+}
+
+// createdResourceID returns the id of the resource created by a successful POST
+// bulk operation, from its response body or, failing that, its location.
+func createdResourceID(result bulkResponseOperation) string {
+	if m, ok := result.Response.(map[string]interface{}); ok {
+		if id, ok := m["id"].(string); ok && id != "" {
+			return id
+		}
+	}
+	if result.Location != "" {
+		return result.Location[strings.LastIndex(result.Location, "/")+1:]
+	}
+	return ""
 }
 
 // executeBulkOp executes a single bulk operation by constructing a real
