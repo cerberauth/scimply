@@ -40,16 +40,19 @@ func (s *Store) buildListQuery(resourceType string, params store.ListParams) (st
 
 	if params.SortBy != "" {
 		col, ok := s.mapper.ColumnName(params.SortBy)
-		if ok {
-			dir := "ASC"
-			if params.SortOrder == store.SortDescending {
-				dir = "DESC"
-			}
-			fmt.Fprintf(&sb, " ORDER BY %s %s", quoteIdent(col), dir)
+		if !ok {
+			// No column to sort on: let the caller sort in-process.
+			return "", nil, fmt.Errorf("attribute %q has no column to sort on", params.SortBy)
 		}
+		dir := "ASC"
+		if params.SortOrder == store.SortDescending {
+			dir = "DESC"
+		}
+		fmt.Fprintf(&sb, " ORDER BY %s %s", quoteIdent(col), dir)
 	}
 
-	if params.Count > 0 {
+	if params.Count >= 0 {
+		// RFC 7644 §3.4.2.4: count=0 returns no resources, only totalResults.
 		fmt.Fprintf(&sb, " LIMIT $%d", argIdx)
 		args = append(args, params.Count)
 		argIdx++

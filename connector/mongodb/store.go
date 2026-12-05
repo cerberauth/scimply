@@ -228,8 +228,15 @@ func (s *Store) List(ctx context.Context, resourceType string, params store.List
 	}
 	offset := int64(startIndex - 1)
 	limit := int64(params.Count)
-	if limit <= 0 {
+	if limit < 0 {
 		limit = int64(total)
+	}
+	// RFC 7644 §3.4.2.4: count=0 returns no resources, only totalResults.
+	if limit == 0 {
+		return &store.ListResult{
+			Resources: []*resource.Resource{}, TotalResults: total,
+			StartIndex: startIndex, ItemsPerPage: 0,
+		}, nil
 	}
 
 	findOpts := options.Find().SetSkip(offset)
@@ -374,6 +381,50 @@ func (s *Store) Delete(ctx context.Context, resourceType string, id string) erro
 	return nil
 }
 
+// normalizeBSON converts the container and number types the MongoDB driver
+// decodes into (bson.A, bson.M, bson.D, int32, int64) to the plain JSON types
+// the rest of scimply works with ([]interface{}, map[string]interface{},
+// float64), so type assertions on stored values behave as for any other store.
+func normalizeBSON(v interface{}) interface{} {
+	switch val := v.(type) {
+	case bson.A:
+		out := make([]interface{}, len(val))
+		for i, item := range val {
+			out[i] = normalizeBSON(item)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(val))
+		for i, item := range val {
+			out[i] = normalizeBSON(item)
+		}
+		return out
+	case bson.M:
+		out := make(map[string]interface{}, len(val))
+		for k, item := range val {
+			out[k] = normalizeBSON(item)
+		}
+		return out
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(val))
+		for k, item := range val {
+			out[k] = normalizeBSON(item)
+		}
+		return out
+	case bson.D:
+		out := make(map[string]interface{}, len(val))
+		for _, e := range val {
+			out[e.Key] = normalizeBSON(e.Value)
+		}
+		return out
+	case int32:
+		return float64(val)
+	case int64:
+		return float64(val)
+	}
+	return v
+}
+
 // resourceToDoc converts a Resource to a BSON document using SCIM attribute names as keys.
 func resourceToDoc(r *resource.Resource) bson.M {
 	m := r.ToMap()
@@ -395,7 +446,7 @@ func docToResource(doc bson.M, resourceType string) *resource.Resource {
 		if k == mongoID {
 			m["id"] = v
 		} else {
-			m[k] = v
+			m[k] = normalizeBSON(v)
 		}
 	}
 	r := resource.FromMap(m)
