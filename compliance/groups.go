@@ -80,8 +80,8 @@ func testGroupMembership(t *testing.T, cfg SuiteConfig) {
 
 	removePatch := buildPatch([]map[string]interface{}{
 		{
-			"op":   "remove",
-			"path": fmt.Sprintf("members[value eq %q]", userID),
+			"op":     "remove",
+			pathAttr: fmt.Sprintf("members[value eq %q]", userID),
 		},
 	})
 

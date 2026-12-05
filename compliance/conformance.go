@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	opReplace        = "replace"
+	operationsAttr   = "Operations"
 	patchOpSchema    = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 	bulkSchemaURI    = "urn:ietf:params:scim:api:messages:2.0:BulkRequest"
 	scimTypeAttr     = "scimType"
@@ -23,7 +25,7 @@ func patchBody(ops ...map[string]interface{}) map[string]interface{} {
 	for i, op := range ops {
 		items[i] = op
 	}
-	return map[string]interface{}{schemasAttr: []interface{}{patchOpSchema}, "Operations": items}
+	return map[string]interface{}{schemasAttr: []interface{}{patchOpSchema}, operationsAttr: items}
 }
 
 // mustCreate POSTs body to path and returns the new resource, its id and the
@@ -99,7 +101,7 @@ func testSchemaValidation(t *testing.T, cfg SuiteConfig) {
 	if id == "" {
 		return
 	}
-	readOnly := patchBody(map[string]interface{}{"op": "replace", pathAttr: "id", "value": "hijack"})
+	readOnly := patchBody(map[string]interface{}{"op": opReplace, pathAttr: "id", "value": "hijack"})
 	expectStatus(t, doRequest(t, cfg, http.MethodPatch, "/Users/"+id, readOnly), http.StatusBadRequest, "mutability")
 
 	_, got := getResource(t, cfg, "/Users/"+id)
@@ -156,7 +158,7 @@ func testUniquenessOnWrite(t *testing.T, cfg SuiteConfig) {
 	replacement[userNameAttr] = aliceName
 	expectStatus(t, doRequest(t, cfg, http.MethodPut, "/Users/"+bobID, replacement), http.StatusConflict, "uniqueness")
 
-	patch := patchBody(map[string]interface{}{"op": "replace", pathAttr: userNameAttr, "value": aliceName})
+	patch := patchBody(map[string]interface{}{"op": opReplace, pathAttr: userNameAttr, "value": aliceName})
 	expectStatus(t, doRequest(t, cfg, http.MethodPatch, "/Users/"+bobID, patch), http.StatusConflict, "uniqueness")
 
 	_, got := getResource(t, cfg, "/Users/"+bobID)
@@ -282,23 +284,23 @@ func testBulkIDResolution(t *testing.T, cfg SuiteConfig) {
 	suffix := uniqueSuffix(t, "")
 	body := map[string]interface{}{
 		schemasAttr: []interface{}{bulkSchemaURI},
-		"Operations": []interface{}{
+		operationsAttr: []interface{}{
 			map[string]interface{}{
-				"method": "POST", "path": "/Groups", "bulkId": "g1",
+				"method": "POST", pathAttr: "/Groups", "bulkId": "g1",
 				"data": map[string]interface{}{
 					schemasAttr: []interface{}{groupSchemaURI}, displayNameAttr: "Bulk " + suffix,
 					"members": []interface{}{map[string]interface{}{valueAttr: "bulkId:u1"}},
 				},
 			},
 			map[string]interface{}{
-				"method": "POST", "path": "/Users", "bulkId": "u1", "data": NewTestUser(suffix),
+				"method": "POST", pathAttr: "/Users", "bulkId": "u1", "data": NewTestUser(suffix),
 			},
 		},
 	}
 	resp := doRequest(t, cfg, http.MethodPost, "/Bulk", body)
 	var out map[string]interface{}
 	mustDecodeJSON(t, resp, &out)
-	ops, _ := out["Operations"].([]interface{})
+	ops, _ := out[operationsAttr].([]interface{})
 	if resp.StatusCode != http.StatusOK || len(ops) != 2 {
 		t.Fatalf("bulk: status %d, %d operations (%v)", resp.StatusCode, len(ops), out)
 	}
