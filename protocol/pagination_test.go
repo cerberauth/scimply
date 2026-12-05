@@ -123,3 +123,13 @@ func TestNewListResponse_NilResources(t *testing.T) {
 		t.Error("Resources should not be nil")
 	}
 }
+
+func TestParseListParams_NegativeCountClampedToZero(t *testing.T) {
+	p := ParseListParams(listRequest("count=-5"))
+	if p.Count != 0 || !p.CountSet {
+		t.Errorf("count=-5: Count=%d CountSet=%v, want 0/true", p.Count, p.CountSet)
+	}
+	if ParseListParams(listRequest("")).CountSet {
+		t.Error("CountSet should be false when count is absent")
+	}
+}
