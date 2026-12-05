@@ -21,6 +21,10 @@ type ListParams struct {
 	Count              int
 	Attributes         []string
 	ExcludedAttributes []string
+	// Attrs optionally supplies attribute definitions so filtering and sorting
+	// honour caseExact and attribute types. Nil keeps case-insensitive text
+	// comparison for every attribute.
+	Attrs resource.AttrDefs
 }
 
 type ListResult struct {

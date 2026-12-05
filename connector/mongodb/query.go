@@ -2,6 +2,7 @@ package mongodb
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -10,22 +11,54 @@ import (
 )
 
 func TranslateFilter(expr resource.FilterExpression) (bson.D, error) {
+	return TranslateFilterWith(expr, nil)
+}
+
+// TranslateFilterWith is TranslateFilter made schema-aware: string equality and
+// substring operators on attributes that are not caseExact match
+// case-insensitively. A nil defs keeps MongoDB's native (case-sensitive)
+// comparison. Ordering comparisons of strings are not affected.
+func TranslateFilterWith(expr resource.FilterExpression, defs resource.AttrDefs) (bson.D, error) {
 	if expr == nil {
 		return bson.D{}, nil
 	}
-	return translateExpr(expr)
+	return (&translator{defs: defs}).translateExpr(expr)
 }
 
-func translateExpr(expr resource.FilterExpression) (bson.D, error) {
+// translator carries the schema context through the recursive translation.
+// parent is the multi-valued attribute of the enclosing value-path filter.
+type translator struct {
+	defs   resource.AttrDefs
+	parent *resource.AttributePath
+}
+
+// caseInsensitive reports whether comparisons on e's attribute must ignore
+// case: the value is a string and the attribute is a non-caseExact string.
+func (t *translator) caseInsensitive(e *resource.AttrExpression) bool {
+	if t.defs == nil {
+		return false
+	}
+	if _, ok := e.Value.(string); !ok {
+		return false
+	}
+	path := e.Path
+	if t.parent != nil {
+		path = resource.AttributePath{Schema: t.parent.Schema, AttributeName: t.parent.AttributeName, SubAttribute: path.AttributeName}
+	}
+	def, ok := t.defs.Lookup(path)
+	return ok && def.Type == "string" && !def.CaseExact
+}
+
+func (t *translator) translateExpr(expr resource.FilterExpression) (bson.D, error) {
 	switch e := expr.(type) {
 	case *resource.AttrExpression:
-		return translateAttrExpr(e)
+		return t.translateAttrExpr(e)
 	case *resource.LogicalExpression:
-		return translateLogicalExpr(e)
+		return t.translateLogicalExpr(e)
 	case *resource.NotExpression:
-		return translateNotExpr(e)
+		return t.translateNotExpr(e)
 	case *resource.ValuePathExpression:
-		return translateValuePathExpr(e)
+		return t.translateValuePathExpr(e)
 	default:
 		return nil, fmt.Errorf("unsupported filter expression type %T", expr)
 	}
@@ -37,6 +70,7 @@ const (
 	mongoOr        = "$or"
 	mongoNor       = "$nor"
 	mongoNe        = "$ne"
+	mongoNot       = "$not"
 	mongoGt        = "$gt"
 	mongoGte       = "$gte"
 	mongoLt        = "$lt"
@@ -49,6 +83,10 @@ const (
 // scimFieldToMongoField translates a SCIM attribute path to the MongoDB field name.
 // The SCIM "id" attribute maps to MongoDB's "_id" primary key. Sub-attributes
 // (e.g. name.givenName) are represented using MongoDB's dot-notation.
+func ciRegex(pattern string) bson.Regex {
+	return bson.Regex{Pattern: pattern, Options: "i"}
+}
+
 func scimFieldToMongoField(path resource.AttributePath) string {
 	name := path.AttributeName
 
@@ -61,26 +99,41 @@ func scimFieldToMongoField(path resource.AttributePath) string {
 	return name
 }
 
-func translateAttrExpr(e *resource.AttrExpression) (bson.D, error) {
+func (t *translator) translateAttrExpr(e *resource.AttrExpression) (bson.D, error) {
 	field := scimFieldToMongoField(e.Path)
 
 	switch e.Operator {
 	case resource.OpEq:
+		if t.caseInsensitive(e) {
+			return bson.D{{Key: field, Value: ciRegex("^" + regexp.QuoteMeta(e.Value.(string)) + "$")}}, nil
+		}
 		return bson.D{{Key: field, Value: e.Value}}, nil
 
 	case resource.OpNe:
+		if t.caseInsensitive(e) {
+			return bson.D{{Key: field, Value: bson.D{{Key: mongoNot, Value: ciRegex("^" + regexp.QuoteMeta(e.Value.(string)) + "$")}}}}, nil
+		}
 		return bson.D{{Key: field, Value: bson.D{{Key: mongoNe, Value: e.Value}}}}, nil
 
 	case resource.OpCo:
 		val, _ := e.Value.(string)
+		if t.caseInsensitive(e) {
+			return bson.D{{Key: field, Value: ciRegex(regexp.QuoteMeta(val))}}, nil
+		}
 		return bson.D{{Key: field, Value: bson.D{{Key: mongoRegex, Value: ".*" + val + ".*"}}}}, nil
 
 	case resource.OpSw:
 		val, _ := e.Value.(string)
+		if t.caseInsensitive(e) {
+			return bson.D{{Key: field, Value: ciRegex("^" + regexp.QuoteMeta(val))}}, nil
+		}
 		return bson.D{{Key: field, Value: bson.D{{Key: mongoRegex, Value: "^" + val}}}}, nil
 
 	case resource.OpEw:
 		val, _ := e.Value.(string)
+		if t.caseInsensitive(e) {
+			return bson.D{{Key: field, Value: ciRegex(regexp.QuoteMeta(val) + "$")}}, nil
+		}
 		return bson.D{{Key: field, Value: bson.D{{Key: mongoRegex, Value: val + "$"}}}}, nil
 
 	case resource.OpGt:
@@ -106,12 +159,12 @@ func translateAttrExpr(e *resource.AttrExpression) (bson.D, error) {
 	}
 }
 
-func translateLogicalExpr(e *resource.LogicalExpression) (bson.D, error) {
-	left, err := translateExpr(e.Left)
+func (t *translator) translateLogicalExpr(e *resource.LogicalExpression) (bson.D, error) {
+	left, err := t.translateExpr(e.Left)
 	if err != nil {
 		return nil, err
 	}
-	right, err := translateExpr(e.Right)
+	right, err := t.translateExpr(e.Right)
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +182,8 @@ func translateLogicalExpr(e *resource.LogicalExpression) (bson.D, error) {
 // translateNotExpr maps SCIM "not" to MongoDB "$nor" with a single-element array.
 // "$nor" returns documents that fail all given conditions, which is equivalent
 // to logical NOT for a single condition.
-func translateNotExpr(e *resource.NotExpression) (bson.D, error) {
-	inner, err := translateExpr(e.Inner)
+func (t *translator) translateNotExpr(e *resource.NotExpression) (bson.D, error) {
+	inner, err := t.translateExpr(e.Inner)
 	if err != nil {
 		return nil, err
 	}
@@ -141,8 +194,9 @@ func translateNotExpr(e *resource.NotExpression) (bson.D, error) {
 // to a MongoDB "$elemMatch" query. "$elemMatch" matches documents where at least
 // one array element satisfies all conditions in the sub-filter, mirroring SCIM's
 // ANY-match semantics for multi-valued attributes.
-func translateValuePathExpr(e *resource.ValuePathExpression) (bson.D, error) {
-	innerFilter, err := translateExpr(e.Filter)
+func (t *translator) translateValuePathExpr(e *resource.ValuePathExpression) (bson.D, error) {
+	inner := &translator{defs: t.defs, parent: &e.Path}
+	innerFilter, err := inner.translateExpr(e.Filter)
 	if err != nil {
 		return nil, err
 	}

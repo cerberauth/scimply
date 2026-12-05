@@ -207,7 +207,7 @@ func (s *Store) List(ctx context.Context, resourceType string, params store.List
 
 	filter := bson.D{}
 	if params.Filter != nil {
-		bsonFilter, err := TranslateFilter(params.Filter)
+		bsonFilter, err := TranslateFilterWith(params.Filter, params.Attrs)
 		if err != nil {
 			// The filter cannot be translated to a MongoDB query: scan the
 			// collection and filter in-process instead of ignoring the filter.

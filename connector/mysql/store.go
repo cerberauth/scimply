@@ -359,7 +359,7 @@ func (s *Store) listJSONMode(ctx context.Context, resourceType string, params st
 	var whereParts []string
 	var args []interface{}
 	if params.Filter != nil {
-		fr := sqlconn.TranslateFilter(params.Filter, m, sqlconn.DialectMySQL, "")
+		fr := sqlconn.TranslateFilterWith(params.Filter, m, sqlconn.DialectMySQL, "", params.Attrs)
 		if fr.Err != nil {
 			// The filter cannot be translated to SQL: scan the table and
 			// filter in-process instead of ignoring the filter.
@@ -451,7 +451,7 @@ func (s *Store) listColumnMode(ctx context.Context, resourceType string, params 
 	var whereParts []string
 	var args []interface{}
 	if params.Filter != nil {
-		result := sqlconn.TranslateFilter(params.Filter, m, sqlconn.DialectMySQL, "")
+		result := sqlconn.TranslateFilterWith(params.Filter, m, sqlconn.DialectMySQL, "", params.Attrs)
 		if result.Err != nil {
 			// The filter cannot be translated to SQL: scan the table and
 			// filter in-process instead of ignoring the filter.

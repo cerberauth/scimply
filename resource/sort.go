@@ -14,6 +14,12 @@ const (
 )
 
 func SortResources(resources []*Resource, sortBy string, order SortOrder) {
+	SortResourcesWith(resources, sortBy, order, nil)
+}
+
+// SortResourcesWith is SortResources made schema-aware: defs selects a
+// caseExact or chronological (dateTime) comparison for the sortBy attribute.
+func SortResourcesWith(resources []*Resource, sortBy string, order SortOrder, defs AttrDefs) {
 	if len(resources) == 0 || sortBy == "" {
 		return
 	}
@@ -23,10 +29,11 @@ func SortResources(resources []*Resource, sortBy string, order SortOrder) {
 		return
 	}
 
+	def := lookupDef(defs, path, nil)
 	sort.SliceStable(resources, func(i, j int) bool {
 		vi := sortValue(resources[i], path)
 		vj := sortValue(resources[j], path)
-		cmp := compareForSort(vi, vj)
+		cmp := compareForSort(vi, vj, def)
 		if order == SortDescending {
 			return cmp > 0
 		}
@@ -93,7 +100,7 @@ func extractSortableValue(m map[string]interface{}) interface{} {
 	return fmt.Sprintf("%v", m)
 }
 
-func compareForSort(a, b interface{}) int {
+func compareForSort(a, b interface{}, def *AttrDef) int {
 	if a == nil && b == nil {
 		return 0
 	}
@@ -114,7 +121,14 @@ func compareForSort(a, b interface{}) int {
 		}
 		return 0
 	}
-	as := strings.ToLower(fmt.Sprintf("%v", a))
-	bs := strings.ToLower(fmt.Sprintf("%v", b))
+	if isDateTime(def) {
+		at, aOK := parseDateTime(a)
+		bt, bOK := parseDateTime(b)
+		if aOK && bOK {
+			return at.Compare(bt)
+		}
+	}
+	as := foldIfInsensitive(fmt.Sprintf("%v", a), def)
+	bs := foldIfInsensitive(fmt.Sprintf("%v", b), def)
 	return strings.Compare(as, bs)
 }
