@@ -136,7 +136,7 @@ func TestPostgresReplace(t *testing.T) {
 	if replaced.ID != created.ID {
 		t.Errorf("Replace changed ID: got %q, want %q", replaced.ID, created.ID)
 	}
-	if replaced.Meta.Created != created.Meta.Created {
+	if !replaced.Meta.Created.Equal(created.Meta.Created) {
 		t.Errorf("Replace changed meta.created")
 	}
 }
