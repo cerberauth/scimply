@@ -16,6 +16,23 @@ type Mapper struct {
 	// ColumnRefs maps SCIM attribute paths to full column references, optionally
 	// including a table override for cross-table field mappings.
 	ColumnRefs map[string]ColumnRef
+	// Strict makes Ref fail for attribute paths that have no explicit mapping,
+	// instead of guessing a snake_case column. Stores that keep resources as
+	// JSON use it so that filters on attributes without a dedicated column fall
+	// back to in-process evaluation.
+	Strict bool
+}
+
+// NewJSONMapper returns a Strict mapper for tables that hold resources as JSON
+// next to a few dedicated columns. columns maps SCIM attribute paths to those
+// column names.
+func NewJSONMapper(columns map[string]string) *Mapper {
+	m := NewMapper()
+	m.Strict = true
+	for attr, col := range columns {
+		m.ColumnRefs[attr] = ColumnRef{Column: col}
+	}
+	return m
 }
 
 func NewMapper() *Mapper {
@@ -41,6 +58,9 @@ func (m *Mapper) Ref(attrPath string) (ColumnRef, bool) {
 		if col, ok := m.CustomMappings[attrPath]; ok {
 			return ColumnRef{Column: col}, true
 		}
+	}
+	if m.Strict {
+		return ColumnRef{}, false
 	}
 	parts := strings.SplitN(attrPath, ".", 2)
 	switch len(parts) {

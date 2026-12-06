@@ -39,7 +39,7 @@ func New(opts ...Option) (*Store, error) {
 		return nil, fmt.Errorf("postgres store: DSN is required (use WithDSN)")
 	}
 
-	defaultMapper := sqlconn.NewMapper()
+	defaultMapper := sqlconn.NewJSONMapper(jsonModeColumns)
 	perTypeMappers := make(map[string]*sqlconn.Mapper)
 	for rt, resCfg := range cfg.resourceConfigs {
 		if len(resCfg.FieldMappings) == 0 {
@@ -57,6 +57,18 @@ func New(opts ...Option) (*Store, error) {
 		mapper:  defaultMapper,
 		mappers: perTypeMappers,
 	}, nil
+}
+
+// jsonModeColumns lists the dedicated columns of the JSON-mode tables; every
+// other attribute lives only in the data column.
+var jsonModeColumns = map[string]string{
+	"id":                "id",
+	"externalId":        "external_id",
+	"userName":          "user_name",
+	"active":            "active",
+	"meta.created":      "meta_created",
+	"meta.lastModified": "meta_last_mod",
+	"meta.version":      "meta_version",
 }
 
 func (s *Store) mapperFor(resourceType string) *sqlconn.Mapper {
