@@ -28,10 +28,13 @@ type ListParams struct {
 }
 
 type ListResult struct {
-	Resources         []*resource.Resource
-	TotalResults      int
-	StartIndex        int
-	ItemsPerPage      int
+	Resources    []*resource.Resource
+	TotalResults int
+	StartIndex   int
+	ItemsPerPage int
+	// Deprecated: the server ignores this field. A store that cannot apply the
+	// filter natively must filter, sort and paginate itself, typically with
+	// ClientFilter.
 	NeedsClientFilter bool
 }
 

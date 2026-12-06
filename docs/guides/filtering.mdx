@@ -69,4 +69,4 @@ GET /scim/v2/Users?sortBy=userName&sortOrder=ascending&startIndex=1&count=25
 
 ## Store implementation notes
 
-The server parses the filter into a `resource.FilterExpression` and passes it via `store.ListParams.Filter`. Stores that cannot push the filter to the database may set `ListResult.NeedsClientFilter = true` — the server will then apply the filter in-process using the built-in evaluator.
+The server parses the filter into a `resource.FilterExpression` and passes it via `store.ListParams.Filter`. Stores that cannot push the filter to the database must apply it themselves, for example with `store.ClientFilter`, which filters, sorts and paginates in-process using the built-in evaluator.

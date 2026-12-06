@@ -79,19 +79,17 @@ func (s *MyStore) Get(ctx context.Context, resourceType, id string) (*resource.R
 
 ## Delegating filter evaluation
 
-If your backend cannot translate `params.Filter` into a native query, set `NeedsClientFilter: true` in the returned `ListResult`. The server will apply the SCIM filter in-process using the built-in evaluator.
+If your backend cannot translate `params.Filter` into a native query, use `store.ClientFilter`. Pass it every candidate resource, then return its `Result()`: it applies the SCIM filter, sorting and pagination in-process and sets `TotalResults` correctly. `NewClientFilter` takes a scan limit; `Add` returns `store.ErrTooMany` past it rather than truncating results silently.
 
 ```go
 func (s *MyStore) List(ctx context.Context, resourceType string, params store.ListParams) (*store.ListResult, error) {
-    // Fetch all resources without filtering
-    all := s.fetchAll(resourceType)
-    return &store.ListResult{
-        Resources:         all,
-        TotalResults:      len(all),
-        StartIndex:        params.StartIndex,
-        ItemsPerPage:      len(all),
-        NeedsClientFilter: true, // server will apply params.Filter
-    }, nil
+    cf := store.NewClientFilter(params, store.DefaultMaxFilterScan)
+    for _, r := range s.fetchAll(resourceType) {
+        if err := cf.Add(r); err != nil {
+            return nil, err
+        }
+    }
+    return cf.Result(), nil
 }
 ```
 

@@ -40,11 +40,11 @@ type ListResult struct {
     TotalResults      int
     StartIndex        int
     ItemsPerPage      int
-    NeedsClientFilter bool // set true if Filter was not applied server-side
+    NeedsClientFilter bool // Deprecated: ignored by the server
 }
 ```
 
-When `NeedsClientFilter` is `true`, the server re-evaluates `params.Filter` against every resource in `Resources` using the built-in in-process evaluator. This lets simple stores return everything and defer filtering to scimply.
+`NeedsClientFilter` is deprecated and ignored by the server. The store must return the final page with a correct `TotalResults`. A store that cannot translate `params.Filter` to a native query should use `store.NewClientFilter(params, maxScan)` to filter, sort and paginate in-process: pass every candidate resource to `Add`, then return `Result()`. See the [custom store guide](/guides/custom-store#delegating-filter-evaluation).
 
 ## Sentinel errors
 
