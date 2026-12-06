@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -31,6 +32,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 
 	res := resource.FromMap(body)
 	res.Meta.Version, res.Meta.Location = "", ""
+	stripReadOnlyGroups(resourceType, res.Attributes)
 	if err := s.hashPasswordAttr(r.Context(), res.Attributes); err != nil {
 		s.logAudit(r, audit.OperationCreate, resourceType, "", http.StatusInternalServerError)
 		protocol.NewSCIMError(http.StatusInternalServerError, "", "failed to process password").Write(w)
@@ -49,6 +51,12 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, resourceTy
 	location := s.resourceLocation(r, resourceType, created.ID)
 	if location != "" {
 		created.Meta.Location = location
+	}
+
+	if scimErr := s.prepareForResponse(r.Context(), r, resourceType, created); scimErr != nil {
+		s.logAudit(r, audit.OperationCreate, resourceType, created.ID, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
 	}
 
 	etag := etagFromVersion(created.Meta.Version)
@@ -75,6 +83,12 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, resourceType,
 	location := s.resourceLocation(r, resourceType, res.ID)
 	if location != "" {
 		res.Meta.Location = location
+	}
+
+	if scimErr := s.prepareForResponse(r.Context(), r, resourceType, res); scimErr != nil {
+		s.logAudit(r, audit.OperationRead, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
 	}
 
 	etag := etagFromVersion(res.Meta.Version)
@@ -156,6 +170,12 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 	}
 
 	stampVersion(result.Resources...)
+	if scimErr := s.prepareForResponse(r.Context(), r, resourceType, result.Resources...); scimErr != nil {
+		s.logAudit(r, audit.OperationList, resourceType, "", httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
+
 	resources := make([]interface{}, 0, len(result.Resources))
 	for _, res := range result.Resources {
 		location := s.resourceLocation(r, resourceType, res.ID)
@@ -185,6 +205,7 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 
 	res := resource.FromMap(body)
 	res.Meta.Version, res.Meta.Location = "", ""
+	stripReadOnlyGroups(resourceType, res.Attributes)
 	if scimErr := s.checkIfMatch(r, resourceType, id); scimErr != nil {
 		s.logAudit(r, audit.OperationReplace, resourceType, id, httpStatus(scimErr))
 		scimErr.Write(w)
@@ -210,6 +231,12 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request, resourceT
 		replaced.Meta.Location = location
 	}
 
+	if scimErr := s.prepareForResponse(r.Context(), r, resourceType, replaced); scimErr != nil {
+		s.logAudit(r, audit.OperationReplace, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
+
 	etag := etagFromVersion(replaced.Meta.Version)
 	s.logAudit(r, audit.OperationReplace, resourceType, id, http.StatusOK)
 	attrs, excluded := queryProjection(r)
@@ -232,6 +259,12 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 	patchReq, err := resource.ParsePatchRequest(body)
 	if err != nil {
 		scimErr := protocol.ErrorFromStoreError(err)
+		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
+
+	if scimErr := rejectGroupsPatch(resourceType, patchReq.Operations); scimErr != nil {
 		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
 		scimErr.Write(w)
 		return
@@ -263,6 +296,12 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request, resourceTyp
 		patched.Meta.Location = location
 	}
 
+	if scimErr := s.prepareForResponse(r.Context(), r, resourceType, patched); scimErr != nil {
+		s.logAudit(r, audit.OperationPatch, resourceType, id, httpStatus(scimErr))
+		scimErr.Write(w)
+		return
+	}
+
 	etag := etagFromVersion(patched.Meta.Version)
 	s.logAudit(r, audit.OperationPatch, resourceType, id, http.StatusOK)
 	attrs, excluded := queryProjection(r)
@@ -287,6 +326,10 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, resourceTy
 		s.logAudit(r, audit.OperationDelete, resourceType, id, httpStatus(scimErr))
 		scimErr.Write(w)
 		return
+	}
+
+	if strings.EqualFold(resourceType, userResourceType) || strings.EqualFold(resourceType, groupResourceType) {
+		s.removeFromGroups(r.Context(), id)
 	}
 
 	s.logAudit(r, audit.OperationDelete, resourceType, id, http.StatusNoContent)
