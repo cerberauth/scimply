@@ -61,7 +61,7 @@ jobs:
           --health-retries 20
 
       mongodb:
-        image: mongo:8
+        image: mongo:9
         ports:
           - 27017:27017
         options: >-
