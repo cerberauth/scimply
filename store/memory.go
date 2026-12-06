@@ -149,7 +149,7 @@ func (s *MemoryStore) List(ctx context.Context, resourceType string, params List
 
 	var filtered []*resource.Resource
 	for _, r := range all {
-		if params.Filter == nil || resource.EvalFilter(params.Filter, r) {
+		if params.Filter == nil || resource.EvalFilterWith(params.Filter, r, params.Attrs) {
 			filtered = append(filtered, r.Clone())
 		}
 	}
@@ -159,7 +159,7 @@ func (s *MemoryStore) List(ctx context.Context, resourceType string, params List
 		if params.SortOrder == SortDescending {
 			order = resource.SortDescending
 		}
-		resource.SortResources(filtered, params.SortBy, order)
+		resource.SortResourcesWith(filtered, params.SortBy, order, params.Attrs)
 	}
 
 	totalResults := len(filtered)

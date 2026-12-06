@@ -281,7 +281,7 @@ func (s *Store) listJSONMode(ctx context.Context, resourceType string, params st
 		return s.listClientFiltered(ctx, q, args, params, scanJSONRow)
 	}
 
-	countQ, countArgs, err := s.buildCountQuery(resourceType, params.Filter)
+	countQ, countArgs, err := s.buildCountQuery(resourceType, params.Filter, params.Attrs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: count query: %v", store.ErrInternal, err)
 	}
@@ -353,7 +353,7 @@ func (s *Store) listColumnMode(ctx context.Context, resourceType string, params 
 	var whereParts []string
 	var args []interface{}
 	if params.Filter != nil {
-		result := sqlconn.TranslateFilter(params.Filter, m, sqlconn.DialectPostgres, "")
+		result := sqlconn.TranslateFilterWith(params.Filter, m, sqlconn.DialectPostgres, "", params.Attrs)
 		if result.Err != nil {
 			// The filter cannot be translated to SQL: scan the table and
 			// filter in-process instead of ignoring the filter.

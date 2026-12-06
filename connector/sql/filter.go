@@ -29,6 +29,8 @@ type translationState struct {
 	dialect    Dialect
 	mapper     *Mapper
 	tableAlias string
+	defs       resource.AttrDefs
+	parent     *resource.AttributePath
 }
 
 // placeholder appends val to the query argument list and returns the
@@ -58,6 +60,14 @@ func (s *translationState) colRef(col string) string {
 }
 
 func TranslateFilter(expr resource.FilterExpression, mapper *Mapper, dialect Dialect, tableAlias string) FilterResult {
+	return TranslateFilterWith(expr, mapper, dialect, tableAlias, nil)
+}
+
+// TranslateFilterWith is TranslateFilter made schema-aware: string comparisons
+// on attributes that are not caseExact are made case-insensitive with LOWER(),
+// and caseExact comparisons are made case-sensitive on collations that are
+// not (MySQL). A nil defs keeps the backend's native comparison.
+func TranslateFilterWith(expr resource.FilterExpression, mapper *Mapper, dialect Dialect, tableAlias string, defs resource.AttrDefs) FilterResult {
 	if expr == nil {
 		return FilterResult{}
 	}
@@ -65,6 +75,7 @@ func TranslateFilter(expr resource.FilterExpression, mapper *Mapper, dialect Dia
 		dialect:    dialect,
 		mapper:     mapper,
 		tableAlias: tableAlias,
+		defs:       defs,
 	}
 	clause, err := translateExpr(expr, state)
 	return FilterResult{Clause: clause, Args: state.args, Err: err}
@@ -98,48 +109,93 @@ func translateAttrExpr(e *resource.AttrExpression, s *translationState) (string,
 		ref = s.colRef(mref.Column)
 	}
 
+	lhs := ref
+	text := s.textMode(e)
+	wrap := func(p string) string { return p }
+	switch text {
+	case textInsensitive:
+		lhs = "LOWER(" + ref + ")"
+		wrap = func(p string) string { return "LOWER(" + p + ")" }
+	case textExact:
+		if s.dialect == DialectMySQL {
+			lhs = "BINARY " + ref
+		}
+	}
+
 	switch e.Operator {
 	case resource.OpPr:
 		return ref + " IS NOT NULL", nil
 	case resource.OpEq:
-		p := s.placeholder(e.Value)
-		return ref + " = " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " = " + p, nil
 	case resource.OpNe:
-		p := s.placeholder(e.Value)
-		return ref + " != " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " != " + p, nil
 	case resource.OpGt:
-		p := s.placeholder(e.Value)
-		return ref + " > " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " > " + p, nil
 	case resource.OpGe:
-		p := s.placeholder(e.Value)
-		return ref + " >= " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " >= " + p, nil
 	case resource.OpLt:
-		p := s.placeholder(e.Value)
-		return ref + " < " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " < " + p, nil
 	case resource.OpLe:
-		p := s.placeholder(e.Value)
-		return ref + " <= " + p, nil
+		p := wrap(s.placeholder(e.Value))
+		return lhs + " <= " + p, nil
 	case resource.OpCo:
-		p := s.placeholder(e.Value)
+		p := wrap(s.placeholder(e.Value))
 		if s.dialect == DialectMySQL {
-			return ref + " LIKE CONCAT('%', " + p + ", '%')", nil
+			return lhs + " LIKE CONCAT('%', " + p + ", '%')", nil
 		}
-		return ref + " LIKE '%' || " + p + " || '%'", nil
+		return lhs + " LIKE '%' || " + p + " || '%'", nil
 	case resource.OpSw:
-		p := s.placeholder(e.Value)
+		p := wrap(s.placeholder(e.Value))
 		if s.dialect == DialectMySQL {
-			return ref + " LIKE CONCAT(" + p + ", '%')", nil
+			return lhs + " LIKE CONCAT(" + p + ", '%')", nil
 		}
-		return ref + " LIKE " + p + " || '%'", nil
+		return lhs + " LIKE " + p + " || '%'", nil
 	case resource.OpEw:
-		p := s.placeholder(e.Value)
+		p := wrap(s.placeholder(e.Value))
 		if s.dialect == DialectMySQL {
-			return ref + " LIKE CONCAT('%', " + p + ")", nil
+			return lhs + " LIKE CONCAT('%', " + p + ")", nil
 		}
-		return ref + " LIKE '%' || " + p, nil
+		return lhs + " LIKE '%' || " + p, nil
 	default:
 		return "", fmt.Errorf("unsupported operator %v", e.Operator)
 	}
+}
+
+type textMode int
+
+const (
+	textDefault textMode = iota
+	textInsensitive
+	textExact
+)
+
+// textMode decides how a string comparison must be made from the attribute's
+// definition. Non-string values, and expressions without a known definition,
+// keep the backend's native comparison.
+func (s *translationState) textMode(e *resource.AttrExpression) textMode {
+	if s.defs == nil {
+		return textDefault
+	}
+	if _, ok := e.Value.(string); !ok {
+		return textDefault
+	}
+	path := e.Path
+	if s.parent != nil {
+		path = resource.AttributePath{Schema: s.parent.Schema, AttributeName: s.parent.AttributeName, SubAttribute: path.AttributeName}
+	}
+	def, ok := s.defs.Lookup(path)
+	if !ok || (def.Type != "string" && def.Type != "reference") {
+		return textDefault
+	}
+	if def.CaseExact {
+		return textExact
+	}
+	return textInsensitive
 }
 
 func translateLogicalExpr(e *resource.LogicalExpression, s *translationState) (string, error) {
@@ -185,6 +241,8 @@ func translateValuePathExpr(e *resource.ValuePathExpression, s *translationState
 		mapper:     innerMapper,
 		tableAlias: subAlias,
 		args:       s.args, // share the arg list so $N positions are contiguous
+		defs:       s.defs,
+		parent:     &e.Path,
 	}
 
 	inner, err := translateExpr(e.Filter, subState)

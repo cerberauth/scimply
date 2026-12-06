@@ -19,7 +19,7 @@ func (s *Store) buildListQuery(resourceType string, params store.ListParams) (st
 	argIdx := 1
 
 	if params.Filter != nil {
-		result := sqlconn.TranslateFilter(params.Filter, s.mapper, sqlconn.DialectPostgres, "")
+		result := sqlconn.TranslateFilterWith(params.Filter, s.mapper, sqlconn.DialectPostgres, "", params.Attrs)
 		if result.Err != nil {
 			return "", nil, result.Err
 		}
@@ -63,7 +63,7 @@ func (s *Store) buildListQuery(resourceType string, params store.ListParams) (st
 	return sb.String(), args, nil
 }
 
-func (s *Store) buildCountQuery(resourceType string, filter resource.FilterExpression) (string, []interface{}, error) {
+func (s *Store) buildCountQuery(resourceType string, filter resource.FilterExpression, defs resource.AttrDefs) (string, []interface{}, error) {
 	table := s.tableName(resourceType)
 
 	if filter == nil {
@@ -71,7 +71,7 @@ func (s *Store) buildCountQuery(resourceType string, filter resource.FilterExpre
 		return q, nil, nil
 	}
 
-	result := sqlconn.TranslateFilter(filter, s.mapper, sqlconn.DialectPostgres, "")
+	result := sqlconn.TranslateFilterWith(filter, s.mapper, sqlconn.DialectPostgres, "", defs)
 	if result.Err != nil {
 		return "", nil, result.Err
 	}

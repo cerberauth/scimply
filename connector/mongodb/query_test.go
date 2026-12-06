@@ -226,3 +226,35 @@ func bsonDEqual(a, b bson.D) bool {
 	}
 	return true
 }
+
+type fakeDefs map[string]resource.AttrDef
+
+func (f fakeDefs) Lookup(p resource.AttributePath) (resource.AttrDef, bool) {
+	d, ok := f[p.AttributeName]
+	return d, ok
+}
+
+func TestTranslateFilterWith_CaseInsensitive(t *testing.T) {
+	defs := fakeDefs{"userName": {Type: "string"}, "id": {Type: "string", CaseExact: true}}
+
+	got, err := TranslateFilterWith(parseFilter(t, `userName eq "a.b"`), defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bson.D{{Key: "userName", Value: bson.Regex{Pattern: `^a\.b$`, Options: "i"}}}
+	if !bsonDEqual(got, want) {
+		t.Errorf("eq: got %v, want %v", got, want)
+	}
+
+	got, _ = TranslateFilterWith(parseFilter(t, `userName co "x"`), defs)
+	want = bson.D{{Key: "userName", Value: bson.Regex{Pattern: "x", Options: "i"}}}
+	if !bsonDEqual(got, want) {
+		t.Errorf("co: got %v, want %v", got, want)
+	}
+
+	got, _ = TranslateFilterWith(parseFilter(t, `id eq "AbC"`), defs)
+	want = bson.D{{Key: "_id", Value: "AbC"}}
+	if !bsonDEqual(got, want) {
+		t.Errorf("caseExact eq: got %v, want %v", got, want)
+	}
+}

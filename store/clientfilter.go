@@ -35,7 +35,7 @@ func (c *ClientFilter) Add(r *resource.Resource) error {
 	if c.maxScan > 0 && c.scanned > c.maxScan {
 		return fmt.Errorf("%w: filter cannot be evaluated by the store and would scan more than %d resources", ErrTooMany, c.maxScan)
 	}
-	if c.params.Filter == nil || resource.EvalFilter(c.params.Filter, r) {
+	if c.params.Filter == nil || resource.EvalFilterWith(c.params.Filter, r, c.params.Attrs) {
 		c.matched = append(c.matched, r)
 	}
 	return nil
@@ -49,7 +49,7 @@ func (c *ClientFilter) Result() *ListResult {
 		if c.params.SortOrder == SortDescending {
 			order = resource.SortDescending
 		}
-		resource.SortResources(matched, c.params.SortBy, order)
+		resource.SortResourcesWith(matched, c.params.SortBy, order, c.params.Attrs)
 	}
 
 	total := len(matched)

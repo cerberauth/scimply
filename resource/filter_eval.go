@@ -11,10 +11,25 @@ import (
 // recursive evalExpr can work with a uniform data structure regardless of how
 // attributes are internally stored.
 func EvalFilter(expr FilterExpression, res *Resource) bool {
+	return EvalFilterWith(expr, res, nil)
+}
+
+// EvalFilterWith is EvalFilter made schema-aware: defs supplies each
+// attribute's type and caseExact characteristic, which select the comparator
+// (RFC 7644 §3.4.2.2). A nil defs behaves like EvalFilter.
+func EvalFilterWith(expr FilterExpression, res *Resource, defs AttrDefs) bool {
 	if res == nil {
 		return false
 	}
-	return evalExpr(expr, res.ToMap())
+	return evalExprCtx(&evalCtx{defs: defs}, expr, res.ToMap())
+}
+
+// evalCtx carries schema information through the recursive evaluation. parent
+// is the multi-valued attribute of the enclosing value-path filter, against
+// which relative attribute names are resolved.
+type evalCtx struct {
+	defs   AttrDefs
+	parent *AttributePath
 }
 
 // evalExpr dispatches to the appropriate evaluator based on the expression node type.
@@ -22,27 +37,31 @@ func EvalFilter(expr FilterExpression, res *Resource) bool {
 // the left side is false; OR returns true immediately when the left side is true.
 // This mirrors standard boolean semantics and avoids unnecessary recursive calls.
 func evalExpr(expr FilterExpression, attrs map[string]interface{}) bool {
+	return evalExprCtx(&evalCtx{}, expr, attrs)
+}
+
+func evalExprCtx(c *evalCtx, expr FilterExpression, attrs map[string]interface{}) bool {
 	switch e := expr.(type) {
 	case *AttrExpression:
-		return evalAttrExpr(e, attrs)
+		return evalAttrExpr(c, e, attrs)
 	case *LogicalExpression:
-		left := evalExpr(e.Left, attrs)
+		left := evalExprCtx(c, e.Left, attrs)
 		switch e.Op {
 		case LogicalAnd:
 			if !left {
 				return false
 			}
-			return evalExpr(e.Right, attrs)
+			return evalExprCtx(c, e.Right, attrs)
 		case LogicalOr:
 			if left {
 				return true
 			}
-			return evalExpr(e.Right, attrs)
+			return evalExprCtx(c, e.Right, attrs)
 		}
 	case *NotExpression:
-		return !evalExpr(e.Inner, attrs)
+		return !evalExprCtx(c, e.Inner, attrs)
 	case *ValuePathExpression:
-		return evalValuePath(e, attrs)
+		return evalValuePath(c, e, attrs)
 	}
 	return false
 }
@@ -52,8 +71,9 @@ func evalExpr(expr FilterExpression, attrs map[string]interface{}) bool {
 // one element satisfies the comparison the expression is true. When a sub-attribute
 // is specified (e.g. emails.value), each array element is expected to be a map
 // and only the sub-attribute field is extracted for comparison.
-func evalAttrExpr(e *AttrExpression, attrs map[string]interface{}) bool {
+func evalAttrExpr(c *evalCtx, e *AttrExpression, attrs map[string]interface{}) bool {
 	val := getAttrValue(attrs, e.Path)
+	def := lookupDef(c.defs, e.Path, c.parent)
 
 	if e.Operator == OpPr {
 		return val != nil
@@ -69,21 +89,22 @@ func evalAttrExpr(e *AttrExpression, attrs map[string]interface{}) bool {
 			} else {
 				cmpVal = elem
 			}
-			if compareValues(e.Operator, cmpVal, e.Value) {
+			if compareValuesDef(e.Operator, cmpVal, e.Value, def) {
 				return true
 			}
 		}
 		return false
 	}
 
-	return compareValues(e.Operator, val, e.Value)
+	return compareValuesDef(e.Operator, val, e.Value, def)
 }
 
 // evalValuePath handles the SCIM value-path filter syntax: attr[subFilter].
 // It retrieves the named attribute, then evaluates subFilter against each
 // element of the array. If the attribute is a single complex object (not an
 // array) the filter is evaluated directly against that object's fields.
-func evalValuePath(e *ValuePathExpression, attrs map[string]interface{}) bool {
+func evalValuePath(c *evalCtx, e *ValuePathExpression, attrs map[string]interface{}) bool {
+	inner := &evalCtx{defs: c.defs, parent: &e.Path}
 	val := lookupKey(schemaScope(attrs, e.Path.Schema), e.Path.AttributeName)
 	if val == nil {
 		return false
@@ -92,13 +113,13 @@ func evalValuePath(e *ValuePathExpression, attrs map[string]interface{}) bool {
 	if !ok {
 		// Attribute is a single complex object, not an array.
 		if m, ok := val.(map[string]interface{}); ok {
-			return evalExpr(e.Filter, m)
+			return evalExprCtx(inner, e.Filter, m)
 		}
 		return false
 	}
 	for _, elem := range arr {
 		if m, ok := elem.(map[string]interface{}); ok {
-			if evalExpr(e.Filter, m) {
+			if evalExprCtx(inner, e.Filter, m) {
 				return true
 			}
 		}
@@ -170,43 +191,54 @@ func toSlice(v interface{}) ([]interface{}, bool) {
 	return nil, false
 }
 
-func compareValues(op CompareOp, attrVal, filterVal interface{}) bool {
+// compareValuesDef compares an attribute value with a filter value. def, when
+// non-nil, makes the comparison schema-aware: string operators honour caseExact
+// and dateTime values are compared chronologically.
+func compareValuesDef(op CompareOp, attrVal, filterVal interface{}, def *AttrDef) bool {
 	switch op {
 	case OpEq:
-		return valuesEqual(attrVal, filterVal)
+		return valuesEqualDef(attrVal, filterVal, def)
 	case OpNe:
-		return !valuesEqual(attrVal, filterVal)
+		return !valuesEqualDef(attrVal, filterVal, def)
 	case OpCo:
 		a, fa := toStringPair(attrVal, filterVal)
-		return strings.Contains(strings.ToLower(a), strings.ToLower(fa))
+		return strings.Contains(foldIfInsensitive(a, def), foldIfInsensitive(fa, def))
 	case OpSw:
 		a, fa := toStringPair(attrVal, filterVal)
-		return strings.HasPrefix(strings.ToLower(a), strings.ToLower(fa))
+		return strings.HasPrefix(foldIfInsensitive(a, def), foldIfInsensitive(fa, def))
 	case OpEw:
 		a, fa := toStringPair(attrVal, filterVal)
-		return strings.HasSuffix(strings.ToLower(a), strings.ToLower(fa))
+		return strings.HasSuffix(foldIfInsensitive(a, def), foldIfInsensitive(fa, def))
 	case OpGt:
-		return compareOrder(attrVal, filterVal) > 0
+		return orderable(def) && compareOrderDef(attrVal, filterVal, def) > 0
 	case OpGe:
-		return compareOrder(attrVal, filterVal) >= 0
+		return orderable(def) && compareOrderDef(attrVal, filterVal, def) >= 0
 	case OpLt:
-		return compareOrder(attrVal, filterVal) < 0
+		return orderable(def) && compareOrderDef(attrVal, filterVal, def) < 0
 	case OpLe:
-		return compareOrder(attrVal, filterVal) <= 0
+		return orderable(def) && compareOrderDef(attrVal, filterVal, def) <= 0
 	case OpPr:
 		return attrVal != nil
 	}
 	return false
 }
 
-// valuesEqual compares two SCIM attribute values for equality. The comparison
-// strategy depends on the runtime types:
+// orderable reports whether ordering comparisons apply: boolean and binary
+// attributes have no ordering (RFC 7644 §3.4.2.2).
+func orderable(def *AttrDef) bool {
+	return def == nil || (def.Type != "boolean" && def.Type != "binary")
+}
+
+// valuesEqualDef compares two SCIM attribute values for equality. The
+// comparison strategy depends on the runtime types and the attribute definition:
 //   - Booleans are compared directly to avoid coercion to strings.
 //   - Numbers (any numeric type) are compared as float64 with an epsilon of 1e-15
 //     to handle floating-point imprecision (e.g., 1.0 == 1).
-//   - Everything else falls back to case-insensitive string comparison, which
-//     handles SCIM's case-insensitive string semantics.
-func valuesEqual(a, b interface{}) bool {
+//   - dateTime attributes are compared as instants, so differing offsets and
+//     fractional seconds do not matter.
+//   - Everything else is compared as text: case-insensitively unless the
+//     attribute is caseExact.
+func valuesEqualDef(a, b interface{}, def *AttrDef) bool {
 	if a == nil && b == nil {
 		return true
 	}
@@ -223,7 +255,18 @@ func valuesEqual(a, b interface{}) bool {
 	if aIsFloat && bIsFloat {
 		return math.Abs(af-bf) < 1e-15
 	}
-	return strings.EqualFold(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+	if isDateTime(def) {
+		at, aOK := parseDateTime(a)
+		bt, bOK := parseDateTime(b)
+		if aOK && bOK {
+			return at.Equal(bt)
+		}
+	}
+	as, bs := fmt.Sprintf("%v", a), fmt.Sprintf("%v", b)
+	if isCaseExact(def) {
+		return as == bs
+	}
+	return strings.EqualFold(as, bs)
 }
 
 func toStringPair(a, b interface{}) (string, string) {
@@ -246,7 +289,7 @@ func toFloat(v interface{}) (float64, bool) {
 	return 0, false
 }
 
-func compareOrder(a, b interface{}) int {
+func compareOrderDef(a, b interface{}, def *AttrDef) int {
 	af, aIsFloat := toFloat(a)
 	bf, bIsFloat := toFloat(b)
 	if aIsFloat && bIsFloat {
@@ -258,7 +301,18 @@ func compareOrder(a, b interface{}) int {
 		}
 		return 0
 	}
+	if isDateTime(def) {
+		at, aOK := parseDateTime(a)
+		bt, bOK := parseDateTime(b)
+		if aOK && bOK {
+			return at.Compare(bt)
+		}
+	}
 	as := fmt.Sprintf("%v", a)
 	bs := fmt.Sprintf("%v", b)
-	return strings.Compare(as, bs)
+	if isCaseExact(def) {
+		return strings.Compare(as, bs)
+	}
+	// Consistent with eq/co/sw/ew: non-caseExact strings order case-insensitively.
+	return strings.Compare(strings.ToLower(as), strings.ToLower(bs))
 }

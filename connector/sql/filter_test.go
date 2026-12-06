@@ -202,3 +202,39 @@ func TestTranslateFilter_MySQLArgs(t *testing.T) {
 		t.Errorf("len(Args) = %d, want 2", len(result.Args))
 	}
 }
+
+type fakeDefs map[string]resource.AttrDef
+
+func (f fakeDefs) Lookup(p resource.AttributePath) (resource.AttrDef, bool) {
+	d, ok := f[p.AttributeName]
+	return d, ok
+}
+
+func TestTranslateFilterWith_CaseSensitivity(t *testing.T) {
+	defs := fakeDefs{
+		"userName": {Type: "string"},
+		"id":       {Type: "string", CaseExact: true},
+	}
+	mapper := sqlconn.NewMapper()
+
+	got := sqlconn.TranslateFilterWith(mustParseFilter(t, `userName eq "JDoe"`), mapper, sqlconn.DialectPostgres, "", defs)
+	if got.Err != nil || got.Clause != `LOWER("user_name") = LOWER($1)` {
+		t.Errorf("non-caseExact eq = %q (%v)", got.Clause, got.Err)
+	}
+	got = sqlconn.TranslateFilterWith(mustParseFilter(t, `userName co "doe"`), mapper, sqlconn.DialectMySQL, "", defs)
+	if got.Err != nil || got.Clause != "LOWER(`user_name`) LIKE CONCAT('%', LOWER(?), '%')" {
+		t.Errorf("non-caseExact co = %q (%v)", got.Clause, got.Err)
+	}
+	got = sqlconn.TranslateFilterWith(mustParseFilter(t, `id eq "AbC"`), mapper, sqlconn.DialectMySQL, "", defs)
+	if got.Err != nil || got.Clause != "BINARY `id` = ?" {
+		t.Errorf("caseExact eq on MySQL = %q (%v)", got.Clause, got.Err)
+	}
+	got = sqlconn.TranslateFilterWith(mustParseFilter(t, `id eq "AbC"`), mapper, sqlconn.DialectPostgres, "", defs)
+	if got.Err != nil || got.Clause != `"id" = $1` {
+		t.Errorf("caseExact eq on Postgres = %q (%v)", got.Clause, got.Err)
+	}
+	got = sqlconn.TranslateFilterWith(mustParseFilter(t, `userName eq "x"`), mapper, sqlconn.DialectPostgres, "", nil)
+	if got.Err != nil || got.Clause != `"user_name" = $1` {
+		t.Errorf("nil defs eq = %q (%v)", got.Clause, got.Err)
+	}
+}

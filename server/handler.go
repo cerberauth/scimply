@@ -112,6 +112,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 		Count:              params.Count,
 		Attributes:         params.Attributes,
 		ExcludedAttributes: params.ExcludedAttributes,
+		Attrs:              s.cfg.registry.AttrDefs(resourceType),
 	}
 	if params.SortOrder == "descending" {
 		storeParams.SortOrder = store.SortDescending
@@ -120,6 +121,12 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, resourceType
 	if params.Filter != "" {
 		filterExpr, err := resource.ParseFilter(params.Filter)
 		if err != nil {
+			scimErr := protocol.NewSCIMError(http.StatusBadRequest, protocol.ErrTypeInvalidFilter, "invalid filter: "+err.Error())
+			s.logAudit(r, audit.OperationList, resourceType, "", http.StatusBadRequest)
+			scimErr.Write(w)
+			return
+		}
+		if err := resource.ValidateFilter(filterExpr, storeParams.Attrs); err != nil {
 			scimErr := protocol.NewSCIMError(http.StatusBadRequest, protocol.ErrTypeInvalidFilter, "invalid filter: "+err.Error())
 			s.logAudit(r, audit.OperationList, resourceType, "", http.StatusBadRequest)
 			scimErr.Write(w)
