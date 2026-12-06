@@ -135,7 +135,7 @@ func (s *Store) createJSONMode(ctx context.Context, resourceType string, res *re
 		return nil, fmt.Errorf("%w: generate id: %v", store.ErrInternal, err)
 	}
 
-	now := time.Now().UTC()
+	now := nowSecond()
 	clone := res.Clone()
 	clone.ID = id
 	clone.Meta.ResourceType = resourceType
@@ -180,7 +180,7 @@ func (s *Store) createColumnMode(ctx context.Context, resourceType string, res *
 		return nil, fmt.Errorf("%w: generate id: %v", store.ErrInternal, err)
 	}
 
-	now := time.Now().UTC()
+	now := nowSecond()
 	clone := res.Clone()
 	clone.ID = id
 	clone.Meta.ResourceType = resourceType
@@ -452,7 +452,7 @@ func (s *Store) replaceJSONMode(ctx context.Context, resourceType string, id str
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := nowSecond()
 	clone := res.Clone()
 	clone.ID = id
 	clone.Meta.Created = existing.Meta.Created
@@ -505,7 +505,7 @@ func (s *Store) replaceColumnMode(ctx context.Context, resourceType string, id s
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := nowSecond()
 	clone := res.Clone()
 	clone.ID = id
 	clone.Meta.Created = existing.Meta.Created
@@ -852,4 +852,11 @@ func isUniqueViolation(err error) bool {
 	return strings.Contains(err.Error(), "23505") ||
 		strings.Contains(err.Error(), "unique constraint") ||
 		strings.Contains(err.Error(), "unique_violation")
+}
+
+// nowSecond returns the current UTC time truncated to seconds, the precision
+// resources serialize meta timestamps with (RFC 3339), so the values returned
+// by Create and Replace match what is read back from storage.
+func nowSecond() time.Time {
+	return time.Now().UTC().Truncate(time.Second)
 }
