@@ -23,6 +23,19 @@ func (s *Server) resourceToMap(resourceType string, res *resource.Resource) map[
 		return m
 	}
 
+	// RFC 7643 §3: "schemas" is required on every resource representation.
+	if _, has := m[schemasKey]; !has {
+		schemas := []string{rt.Schema}
+		for _, ext := range rt.SchemaExtensions {
+			for k := range m {
+				if strings.EqualFold(k, ext.Schema) {
+					schemas = append(schemas, ext.Schema)
+				}
+			}
+		}
+		m[schemasKey] = schemas
+	}
+
 	if core, ok := s.cfg.registry.SchemaByID(rt.Schema); ok {
 		stripNeverReturned(core.Attributes, m)
 	}
