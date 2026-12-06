@@ -100,6 +100,9 @@ func scimFieldToMongoField(path resource.AttributePath) string {
 }
 
 func (t *translator) translateAttrExpr(e *resource.AttrExpression) (bson.D, error) {
+	if t.parent == nil && isExtensionPath(e.Path) {
+		return t.translateExtensionAttr(e)
+	}
 	field := scimFieldToMongoField(e.Path)
 
 	switch e.Operator {
@@ -195,6 +198,9 @@ func (t *translator) translateNotExpr(e *resource.NotExpression) (bson.D, error)
 // one array element satisfies all conditions in the sub-filter, mirroring SCIM's
 // ANY-match semantics for multi-valued attributes.
 func (t *translator) translateValuePathExpr(e *resource.ValuePathExpression) (bson.D, error) {
+	if isExtensionPath(e.Path) {
+		return t.translateExtensionValuePath(e)
+	}
 	inner := &translator{defs: t.defs, parent: &e.Path}
 	innerFilter, err := inner.translateExpr(e.Filter)
 	if err != nil {

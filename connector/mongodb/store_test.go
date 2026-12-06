@@ -219,3 +219,57 @@ func randomSuffix() string {
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("%x", b)
 }
+
+func TestMongoDB_ListFilterExtensionAttributes(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+
+	const ext = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+	dept := "Eng" + randomSuffix()
+	other := "Ops" + randomSuffix()
+	for i, d := range []string{dept, dept, other} {
+		u := newUser(fmt.Sprintf("ext-%s-%d@example.com", randomSuffix(), i))
+		u.Schemas = append(u.Schemas, ext)
+		u.Attributes[ext] = map[string]interface{}{
+			"department":     d,
+			"employeeNumber": fmt.Sprint(i),
+			"manager":        map[string]interface{}{"displayName": "Boss " + d},
+			"tags":           []interface{}{map[string]interface{}{"type": "a", "value": d}},
+		}
+		if _, err := s.Create(ctx, "user", u); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+
+	tests := []struct {
+		name   string
+		filter string
+		want   int
+	}{
+		{"eq", ext + `:department eq "` + dept + `"`, 2},
+		{"eq no match on core field", `department eq "` + dept + `"`, 0},
+		{"ne", ext + `:department ne "` + dept + `" and ` + ext + `:department eq "` + other + `"`, 1},
+		{"sw", ext + `:department sw "` + dept[:5] + `"`, 2},
+		{"gt guards type", ext + `:department eq "` + dept + `" and ` + ext + `:employeeNumber gt "0"`, 1},
+		{"pr", ext + `:department eq "` + dept + `" and ` + ext + `:manager pr`, 2},
+		{"sub-attribute", ext + `:manager.displayName eq "Boss ` + dept + `"`, 2},
+		{"value path", ext + `:tags[type eq "a" and value eq "` + dept + `"]`, 2},
+		{"value path no match", ext + `:tags[type eq "b" and value eq "` + dept + `"]`, 0},
+		{"not", `not (` + ext + `:department eq "` + dept + `") and ` + ext + `:department eq "` + other + `"`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := resource.ParseFilter(tt.filter)
+			if err != nil {
+				t.Fatalf("ParseFilter: %v", err)
+			}
+			res, err := s.List(ctx, "user", store.ListParams{Filter: f, StartIndex: 1, Count: 100})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if res.TotalResults != tt.want || len(res.Resources) != tt.want {
+				t.Errorf("got total=%d len=%d, want %d", res.TotalResults, len(res.Resources), tt.want)
+			}
+		})
+	}
+}
