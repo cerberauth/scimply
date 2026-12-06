@@ -95,6 +95,36 @@ func RunSuite(t *testing.T, cfg SuiteConfig) {
 	t.Run("Errors/BadFilter", func(t *testing.T) {
 		testBadFilter(t, cfg)
 	})
+	t.Run("Discovery/Conformance", func(t *testing.T) {
+		testDiscoveryConformance(t, cfg)
+	})
+	t.Run("Users/ReturnedNever", func(t *testing.T) {
+		testReturnedNever(t, cfg)
+	})
+	t.Run("Users/SchemaValidation", func(t *testing.T) {
+		testSchemaValidation(t, cfg)
+	})
+	t.Run("Users/ETags", func(t *testing.T) {
+		testETags(t, cfg)
+	})
+	t.Run("Users/UniquenessOnWrite", func(t *testing.T) {
+		testUniquenessOnWrite(t, cfg)
+	})
+	t.Run("Users/AttributeProjection", func(t *testing.T) {
+		testAttributeProjection(t, cfg)
+	})
+	t.Run("Users/NegativeCount", func(t *testing.T) {
+		testNegativeCount(t, cfg)
+	})
+	t.Run("Users/CaseExactFilter", func(t *testing.T) {
+		testCaseExactFilter(t, cfg)
+	})
+	t.Run("Users/Groups", func(t *testing.T) {
+		testUserGroups(t, cfg)
+	})
+	t.Run("Bulk/BulkIDResolution", func(t *testing.T) {
+		testBulkIDResolution(t, cfg)
+	})
 	t.Run("ContentType", func(t *testing.T) {
 		testContentType(t, cfg)
 	})

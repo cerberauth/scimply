@@ -269,7 +269,7 @@ func testPatchReplace(t *testing.T, cfg SuiteConfig) {
 	}
 
 	patch := buildPatch([]map[string]interface{}{
-		{"op": "replace", pathAttr: "displayName", valueAttr: "Patched Display"},
+		{"op": opReplace, pathAttr: "displayName", valueAttr: "Patched Display"},
 	})
 
 	resp := doRequest(t, cfg, http.MethodPatch, fmt.Sprintf("/Users/%s", id), patch)
@@ -303,7 +303,7 @@ func testPatchComplex(t *testing.T, cfg SuiteConfig) {
 
 	patch := buildPatch([]map[string]interface{}{
 		{
-			"op":      "replace",
+			"op":      opReplace,
 			pathAttr:  "emails[type eq \"work\"].value",
 			valueAttr: "updated@example.com",
 		},
@@ -373,8 +373,8 @@ func buildPatch(ops []map[string]interface{}) map[string]interface{} {
 		iops[i] = op
 	}
 	return map[string]interface{}{
-		schemasAttr:  []interface{}{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
-		"Operations": iops,
+		schemasAttr:    []interface{}{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		operationsAttr: iops,
 	}
 }
 

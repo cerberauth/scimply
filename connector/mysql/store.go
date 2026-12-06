@@ -98,6 +98,10 @@ func (s *Store) Init(ctx context.Context) error {
 	return nil
 }
 
+// schemasCol is the quoted name of the column holding a resource's schema
+// URIs: "schemas" is a reserved word in MySQL.
+const schemasCol = "`schemas`"
+
 func (s *Store) migrate(ctx context.Context) error {
 	prefix := s.cfg.tablePrefix
 
@@ -115,7 +119,7 @@ func (s *Store) migrate(ctx context.Context) error {
     meta_version  VARCHAR(255),
     active        TINYINT(1) DEFAULT 1,
     data          JSON NOT NULL,
-    schemas       JSON
+    `+schemasCol+`       JSON
 )`, backtick(prefix+"users"))
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create users table: %w", err)
@@ -131,7 +135,7 @@ func (s *Store) migrate(ctx context.Context) error {
     meta_last_mod DATETIME(6) NOT NULL,
     meta_version  VARCHAR(255),
     data          JSON NOT NULL,
-    schemas       JSON
+    `+schemasCol+`       JSON
 )`, backtick(prefix+"groups"))
 		if _, err := s.db.ExecContext(ctx, grpStmt); err != nil {
 			return fmt.Errorf("create groups table: %w", err)
@@ -200,7 +204,7 @@ func (s *Store) createJSONMode(ctx context.Context, resourceType string, res *re
 	switch strings.ToLower(resourceType) {
 	case "user":
 		q = fmt.Sprintf( //nolint:gosec // G201: Table name is from internal configuration, values are passed as placeholders.
-			`INSERT INTO %s (id, external_id, user_name, meta_created, meta_last_mod, meta_version, active, data, schemas)
+			`INSERT INTO %s (id, external_id, user_name, meta_created, meta_last_mod, meta_version, active, data, `+schemasCol+`)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, backtick(table))
 		args = []interface{}{
 			id, nullString(clone.ExternalID), nullString(userName),
@@ -209,7 +213,7 @@ func (s *Store) createJSONMode(ctx context.Context, resourceType string, res *re
 		}
 	default:
 		q = fmt.Sprintf( //nolint:gosec // G201: Table name is from internal configuration, values are passed as placeholders.
-			`INSERT INTO %s (id, external_id, meta_created, meta_last_mod, meta_version, data, schemas)
+			`INSERT INTO %s (id, external_id, meta_created, meta_last_mod, meta_version, data, `+schemasCol+`)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`, backtick(table))
 		args = []interface{}{
 			id, nullString(clone.ExternalID),
@@ -291,7 +295,7 @@ func (s *Store) Get(ctx context.Context, resourceType string, id string) (*resou
 func (s *Store) getJSONMode(ctx context.Context, resourceType string, id string) (*resource.Resource, error) {
 	table := s.tableName(resourceType)
 	q := fmt.Sprintf( //nolint:gosec // G201: Table name is from internal configuration, value is passed as placeholder.
-		`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, schemas
+		`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, `+schemasCol+`
 		 FROM %s WHERE id = ?`, backtick(table))
 	row := s.db.QueryRowContext(ctx, q, id)
 	return s.scanJSONRow(row, resourceType)
@@ -352,21 +356,61 @@ func (s *Store) List(ctx context.Context, resourceType string, params store.List
 	return s.listJSONMode(ctx, resourceType, params)
 }
 
+// jsonModeColumns lists the dedicated columns shared by every JSON-mode table;
+// every other attribute lives only in the data column.
+var jsonModeColumns = map[string]string{
+	"id":                "id",
+	"externalId":        "external_id",
+	"meta.created":      "meta_created",
+	"meta.lastModified": "meta_last_mod",
+	"meta.version":      "meta_version",
+}
+
+// userJSONModeColumns adds the columns only the users table has.
+var userJSONModeColumns = func() map[string]string {
+	cols := map[string]string{"userName": "user_name", "active": "active"}
+	for k, v := range jsonModeColumns {
+		cols[k] = v
+	}
+	return cols
+}()
+
+var (
+	jsonMapper     = sqlconn.NewJSONMapper(jsonModeColumns)
+	userJSONMapper = sqlconn.NewJSONMapper(userJSONModeColumns)
+)
+
+func jsonMapperFor(resourceType string) *sqlconn.Mapper {
+	if strings.EqualFold(resourceType, "user") {
+		return userJSONMapper
+	}
+	return jsonMapper
+}
+
 func (s *Store) listJSONMode(ctx context.Context, resourceType string, params store.ListParams) (*store.ListResult, error) {
 	table := s.tableName(resourceType)
-	m := s.mapper
+	m := jsonMapperFor(resourceType)
+
+	// Filters and sort keys without a dedicated column cannot be pushed down:
+	// scan the table and evaluate them in-process instead of ignoring them.
+	scanAll := func() (*store.ListResult, error) {
+		q := fmt.Sprintf(`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, `+schemasCol+` FROM %s`, backtick(table)) //nolint:gosec // G201: Table name is from internal configuration.
+		return s.listClientFiltered(ctx, q, params, func(rows *sql.Rows) (*resource.Resource, error) {
+			return scanJSONRow(rows, resourceType)
+		})
+	}
+	if params.SortBy != "" {
+		if _, ok := m.ColumnName(params.SortBy); !ok {
+			return scanAll()
+		}
+	}
 
 	var whereParts []string
 	var args []interface{}
 	if params.Filter != nil {
 		fr := sqlconn.TranslateFilterWith(params.Filter, m, sqlconn.DialectMySQL, "", params.Attrs)
 		if fr.Err != nil {
-			// The filter cannot be translated to SQL: scan the table and
-			// filter in-process instead of ignoring the filter.
-			q := fmt.Sprintf(`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, schemas FROM %s`, backtick(table)) //nolint:gosec // G201: Table name is from internal configuration.
-			return s.listClientFiltered(ctx, q, params, func(rows *sql.Rows) (*resource.Resource, error) {
-				return scanJSONRow(rows, resourceType)
-			})
+			return scanAll()
 		}
 		if fr.Clause != "" {
 			whereParts = append(whereParts, fr.Clause)
@@ -391,9 +435,10 @@ func (s *Store) listJSONMode(ctx context.Context, resourceType string, params st
 	}
 	offset := startIndex - 1
 	limit := params.Count
-	if limit <= 0 {
+	if limit < 0 {
 		limit = total
 	}
+	// RFC 7644 §3.4.2.4: count=0 returns no resources, only totalResults.
 	if limit == 0 {
 		return &store.ListResult{
 			Resources: []*resource.Resource{}, TotalResults: total,
@@ -413,7 +458,7 @@ func (s *Store) listJSONMode(ctx context.Context, resourceType string, params st
 	}
 
 	dataQ := fmt.Sprintf( //nolint:gosec // G201: Table name and query parts are from internal configuration or safe filter translation, values are passed as placeholders.
-		`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, schemas
+		`SELECT id, external_id, meta_created, meta_last_mod, meta_version, data, `+schemasCol+`
 		 FROM %s%s%s LIMIT ? OFFSET ?`,
 		backtick(table), where, orderBy)
 	args = append(args, limit, offset)
@@ -572,7 +617,7 @@ func (s *Store) replaceJSONMode(ctx context.Context, resourceType string, id str
 	switch strings.ToLower(resourceType) {
 	case "user":
 		q = fmt.Sprintf( //nolint:gosec // G201: Table name is from internal configuration, values are passed as placeholders.
-			`UPDATE %s SET external_id=?, user_name=?, meta_last_mod=?, meta_version=?, active=?, data=?, schemas=?
+			`UPDATE %s SET external_id=?, user_name=?, meta_last_mod=?, meta_version=?, active=?, data=?, `+schemasCol+`=?
 			 WHERE id=?`, backtick(table))
 		args = []interface{}{
 			nullString(clone.ExternalID),
@@ -582,7 +627,7 @@ func (s *Store) replaceJSONMode(ctx context.Context, resourceType string, id str
 		}
 	default:
 		q = fmt.Sprintf( //nolint:gosec // G201: Table name is from internal configuration, values are passed as placeholders.
-			`UPDATE %s SET external_id=?, meta_last_mod=?, meta_version=?, data=?, schemas=?
+			`UPDATE %s SET external_id=?, meta_last_mod=?, meta_version=?, data=?, `+schemasCol+`=?
 			 WHERE id=?`, backtick(table))
 		args = []interface{}{
 			nullString(clone.ExternalID),

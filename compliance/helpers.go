@@ -14,6 +14,13 @@ const scimContentType = "application/scim+json"
 
 func doRequest(t *testing.T, cfg SuiteConfig, method, path string, body interface{}) *http.Response {
 	t.Helper()
+	return doRequestWithHeaders(t, cfg, method, path, body, nil)
+}
+
+// doRequestWithHeaders is doRequest with extra request headers, for example
+// If-Match or If-None-Match.
+func doRequestWithHeaders(t *testing.T, cfg SuiteConfig, method, path string, body interface{}, headers map[string]string) *http.Response {
+	t.Helper()
 
 	var bodyReader io.Reader
 	if body != nil {
@@ -36,6 +43,9 @@ func doRequest(t *testing.T, cfg SuiteConfig, method, path string, body interfac
 	}
 	if cfg.AuthHeader != "" {
 		req.Header.Set("Authorization", cfg.AuthHeader)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := cfg.HTTPClient.Do(req)

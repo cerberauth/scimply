@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"os"
 	"strings"
@@ -38,6 +39,13 @@ func openStore(t *testing.T) *mysqlconn.Store {
 	}
 	t.Cleanup(func() {
 		_ = s.Close(context.Background())
+		// Leave no rows behind so tests do not collide across runs.
+		if db, err := sql.Open("mysql", dsn); err == nil {
+			defer func() { _ = db.Close() }()
+			for _, table := range []string{"users", "groups"} {
+				_, _ = db.Exec("DROP TABLE IF EXISTS `scimtest_" + table + "`")
+			}
+		}
 	})
 	return s
 }
