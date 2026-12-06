@@ -358,6 +358,13 @@ func (s *Server) executeBulkOp(origReq *http.Request, op resource.BulkOperation)
 
 	// Propagate auth and other headers from the outer request.
 	req.Header = origReq.Header.Clone()
+	// Preconditions of the outer request do not apply to its operations; an
+	// operation carries its own expected version (RFC 7644 §3.7).
+	req.Header.Del("If-Match")
+	req.Header.Del("If-None-Match")
+	if op.Version != "" {
+		req.Header.Set("If-Match", op.Version)
+	}
 	req.Host = origReq.Host
 	req.TLS = origReq.TLS
 	if op.Data != nil {

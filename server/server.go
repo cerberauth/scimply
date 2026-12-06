@@ -22,6 +22,7 @@ const defaultMaxBodySize = 1 << 20
 type Server struct {
 	cfg     config
 	handler http.Handler
+	locks   resourceLocks
 }
 
 func New(opts ...Option) (*Server, error) {
