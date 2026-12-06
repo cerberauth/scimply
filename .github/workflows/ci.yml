@@ -28,7 +28,13 @@ jobs:
           codecov-token: ${{ secrets.CODECOV_TOKEN }}
 
   integration:
+    name: integration (mongodb ${{ matrix.mongodb }})
     runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        mongodb: ['8', '9']
 
     permissions:
       contents: read
@@ -61,7 +67,7 @@ jobs:
           --health-retries 20
 
       mongodb:
-        image: mongo:8
+        image: mongo:${{ matrix.mongodb }}
         ports:
           - 27017:27017
         options: >-
