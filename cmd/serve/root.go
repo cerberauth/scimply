@@ -15,6 +15,7 @@ import (
 
 	"github.com/cerberauth/x/otelx"
 	"github.com/cerberauth/x/telemetryx"
+	"github.com/getargvio/argvio-go/cobrasdk"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 
@@ -40,6 +41,7 @@ func NewServeCmd(version, commit, date string) *cobra.Command {
 		},
 	}
 	serveCmd.Flags().StringVarP(&configFile, "config", "c", "scimply.yaml", "path to config file")
+	cobrasdk.MarkService(serveCmd, serviceOptions()...)
 	return serveCmd
 }
 
@@ -137,7 +139,7 @@ func runServe(cmd *cobra.Command, configFile, version, commit, date string) erro
 
 	httpSrv := &http.Server{
 		Addr:              addr,
-		Handler:           withRequestMetrics(cmd.Context(), cfg.Server.BasePath, stats, srv),
+		Handler:           withOperations(cfg.Server.BasePath, withRequestMetrics(cmd.Context(), cfg.Server.BasePath, stats, srv)),
 		ReadTimeout:       cfg.Server.ReadTimeout.Duration,
 		WriteTimeout:      cfg.Server.WriteTimeout.Duration,
 		ReadHeaderTimeout: 5 * time.Second,
