@@ -4,11 +4,11 @@ go 1.27.3
 
 require (
 	github.com/cerberauth/x v0.0.0-20261115155959-c025fc3e303d
-	github.com/getargvio/argvio-go v0.6.0
+	github.com/getargvio/argvio-go v0.7.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/spf13/cobra v1.10.2
-	go.mongodb.org/mongo-driver/v2 v2.10.1
+	go.mongodb.org/mongo-driver/v2 v2.11.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
