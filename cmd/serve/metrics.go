@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cerberauth/x/telemetryx"
 	"github.com/getargvio/argvio-go"
+	"github.com/getargvio/argvio-go/httpsdk"
 
 	"github.com/cerberauth/scimply/config"
 )
@@ -34,6 +36,8 @@ var (
 	requestDuration = argvio.NewDuration("scim.request", argvio.Dims("endpoint", "method"))
 	errorCounter    = argvio.NewCounter("scim.errors", argvio.Dims("endpoint", "method", "code"))
 	queryCounter    = argvio.NewCounter("scim.query", argvio.Dims("endpoint", "option"))
+
+	requestsInFlight atomic.Int64
 
 	storeTypes   = []string{storeMemory, storePostgres, storeMySQL, storeMongoDB, storeSCIM}
 	authTypes    = []string{authNone, "bearer_token"}
@@ -85,6 +89,32 @@ func authLabel(cfg *config.Config) string {
 	return telemetryx.Vocab(cfg.Auth.Type, authTypes...)
 }
 
+const inFlightGauge = "scim.requests-in-flight"
+
+func serviceOptions() []argvio.ServiceOption {
+	return []argvio.ServiceOption{
+		argvio.WithGauge(inFlightGauge, func() float64 { return float64(requestsInFlight.Load()) }, argvio.WithUnit(argvio.UnitCount)),
+	}
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func serveSettings(cfg *config.Config) map[string]string {
+	return map[string]string{
+		"store":            storeLabel(cfg),
+		"auth":             authLabel(cfg),
+		"tls":              onOff(cfg.Server.TLS.CertFile != "" && cfg.Server.TLS.KeyFile != ""),
+		"custom-base-path": onOff(cfg.Server.BasePath != config.DefaultBasePath),
+		"otel-export":      onOff(cfg.Telemetry.Endpoint != ""),
+		"auto-migrate":     onOff(autoMigrates(cfg)),
+	}
+}
+
 // recordServeStarted counts a server start by how it is configured, times how
 // long it took to come up, and notes the optional features it enables so they
 // show up in Argvio's feature discovery. The defaults are not reported as
@@ -97,6 +127,7 @@ func recordServeStarted(ctx context.Context, cfg *config.Config, startup time.Du
 	}
 	serveStarted.Add(ctx, 1, store, authLabel(cfg), tls)
 	serveStartup.Record(ctx, startup, store)
+	argvio.ServiceFromContext(ctx).ReportSettings(ctx, serveSettings(cfg))
 
 	for feature, enabled := range map[string]bool{
 		"serve.audit-log":        cfg.Audit.Type == "json",
@@ -143,6 +174,8 @@ func (s *runStats) report(ctx context.Context, cfg *config.Config, uptime time.D
 // exact status and notes which query options it used. stats may be nil.
 func withRequestMetrics(ctx context.Context, basePath string, stats *runStats, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestsInFlight.Add(1)
+		defer requestsInFlight.Add(-1)
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
@@ -162,6 +195,38 @@ func withRequestMetrics(ctx context.Context, basePath string, stats *runStats, n
 			stats.requests.Add(1)
 		}
 	})
+}
+
+var routeNames = []string{"Users", "Groups", "Me", "Bulk", "ServiceProviderConfig", "ResourceTypes", "Schemas"}
+
+var resourceRouteNames = routeNames[:2]
+
+// withOperations records every request as an Argvio operation named after the
+// route template, never the path: "GET /Users/{id}".
+func withOperations(basePath string, next http.Handler) http.Handler {
+	return httpsdk.Middleware(argvio.Default(), next, httpsdk.WithRoute(func(r *http.Request) string {
+		return routeTemplate(r.URL.Path, basePath)
+	}))
+}
+
+func routeTemplate(path, basePath string) string {
+	rest, ok := strings.CutPrefix(path, basePath)
+	if !ok {
+		return ""
+	}
+	first, tail, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+	i := slices.IndexFunc(routeNames, func(name string) bool { return strings.EqualFold(first, name) })
+	if i < 0 {
+		return ""
+	}
+	name := "/" + routeNames[i]
+	if tail == "" || !slices.Contains(resourceRouteNames, routeNames[i]) {
+		return name
+	}
+	if id, _, _ := strings.Cut(tail, "/"); id == ".search" {
+		return name + "/.search"
+	}
+	return name + "/{id}"
 }
 
 // queryOptionsOf names the list/query options r uses. A search done with
