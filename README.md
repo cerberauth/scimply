@@ -18,6 +18,8 @@
 
 A complete SCIM 2.0 (and 1.1) server library for Go.
 
+📖 Documentation: [www.cerberauth.com/docs/scimply/](https://www.cerberauth.com/docs/scimply/)
+
 ## Features
 
 - **Full SCIM 2.0** (RFC 7642, RFC 7643, RFC 7644) implementation
